@@ -1,0 +1,3 @@
+[workspace]
+members = ["bytra", "bytra-build", "e2e"]
+resolver = "3"
