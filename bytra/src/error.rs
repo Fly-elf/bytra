@@ -3,67 +3,191 @@ use std::{fmt, io, path::PathBuf};
 use crate::api::Matches;
 use crate::macho::Arch;
 
+/// The error returned when patching a binary fails.
+///
+/// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching. When
+/// [`Patcher::apply`](crate::Patcher::apply) returns [`Patches`](Error::Patches), nothing was
+/// written.
+///
+/// # Examples
+///
+/// ```
+/// use bytra::Error;
+///
+/// fn explain(err: &Error) {
+///     match err {
+///         Error::Patches(errors) => {
+///             for error in errors {
+///                 eprintln!("{error}");
+///             }
+///         }
+///         other => eprintln!("{other}"),
+///     }
+/// }
+/// ```
+///
+/// The `Display` text of [`Io`](Error::Io) names the file only; the underlying
+/// [`io::Error`] is its [`source`](std::error::Error::source):
+///
+/// ```
+/// use std::{error::Error as _, io};
+///
+/// let err = bytra::Error::Io {
+///     path: "/tmp/app".into(),
+///     source: io::Error::from(io::ErrorKind::NotFound),
+/// };
+/// assert_eq!(err.to_string(), "/tmp/app: I/O error");
+/// assert!(err.source().is_some());
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub enum Error {
+    /// Reading, staging, writing or committing a file failed.
+    ///
+    /// `source()` returns the [`io::Error`]; its text is not part of the message.
     #[error("{}: I/O error", path.display())]
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        /// The file that failed: the target when opening, mapping it or writing it in place,
+        /// the output file when staging, writing or committing it.
+        path: PathBuf,
+        /// The underlying I/O error.
+        source: io::Error,
+    },
+    /// The target is not a Mach-O file this crate can read, or is malformed.
     #[error("{}: not a supported Mach-O file: {reason}", path.display())]
-    Format { path: PathBuf, reason: String },
+    Format {
+        /// The target file.
+        path: PathBuf,
+        /// What is wrong with it, for example a bad magic number or a truncated header.
+        reason: String,
+    },
+    /// One or more patches could not be applied.
+    ///
+    /// Every failure is collected, in patch order, so one run reports them all. `Display` prints
+    /// one [`PatchError`] per line.
     #[error("{}", PatchError::list(.0))]
     Patches(Vec<PatchError>),
 }
 
+/// Why one patch could not be applied, and to which slice.
+///
+/// `Display` reads `<patch> [<arch>]: <kind>`; the `[<arch>]` part is left out when
+/// [`arch`](PatchError::arch) is `None`:
+///
+/// ```text
+/// disable-check [arm64e]: found 0 matches, expected at least 1
+/// disable-check: no slice of the target matches the patch's arch
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub struct PatchError {
+    /// The patch's name, as written in the patch file.
     pub patch: &'static str,
+    /// The slice the failure concerns; `None` when no slice is involved
+    /// ([`NotApplicable`](PatchErrorKind::NotApplicable)).
     pub arch: Option<Arch>,
+    /// What went wrong.
     pub kind: PatchErrorKind,
 }
 
 impl fmt::Display for PatchError {
-    #[expect(unused_variables, reason = "skeleton")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        f.write_str(self.patch)?;
+        if let Some(arch) = self.arch {
+            write!(f, " [{arch}]")?;
+        }
+        write!(f, ": {}", self.kind)
     }
 }
 
 impl PatchError {
-    #[expect(unused_variables, reason = "skeleton")]
     fn list(errors: &[PatchError]) -> String {
-        todo!()
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
 impl std::error::Error for PatchError {}
 
+/// The reason a patch failed. `Display` is the sentence after the patch name in [`PatchError`].
+///
+/// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching.
+///
+/// # Examples
+///
+/// ```
+/// use bytra::{Matches, PatchErrorKind};
+///
+/// let kind = PatchErrorKind::MatchCount { expected: Matches::Exactly(2), found: 5 };
+/// assert_eq!(kind.to_string(), "found 5 matches, expected 2");
+///
+/// let kind = PatchErrorKind::OutOfBounds { offset: -0x10 };
+/// assert_eq!(kind.to_string(), "write at -0x10 falls outside the slice");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub enum PatchErrorKind {
+    /// No slice of the target is one the patch selects; its [`arch`](PatchError::arch) is `None`.
+    ///
+    /// Also the result when the target has no supported slice at all, such as a 32-bit binary.
     #[error("no slice of the target matches the patch's arch")]
     NotApplicable,
+    /// None of the segments or sections the patch is restricted to has file bytes in the slice.
+    ///
+    /// An error even when unmatched slices are skipped.
     #[error("`{scope}` has no file bytes in the slice")]
-    ScopeMissing { scope: String },
+    ScopeMissing {
+        /// The area as the patch names it; several are joined with ` | `, as in
+        /// `__TEXT,__text | __TEXT,__const`.
+        scope: String,
+    },
+    /// The signature matched a number of times its [`Matches`] does not allow.
+    ///
+    /// Counted per slice. Zero matches is an error unless the patch or
+    /// [`Patcher::skip_unmatched`](crate::Patcher::skip_unmatched) skips unmatched slices.
     #[error("found {found} matches, expected {}", expected_count(expected))]
-    MatchCount { expected: Matches, found: usize },
+    MatchCount {
+        /// What the patch asks for. [`All`](Matches::All) and [`First`](Matches::First) read as
+        /// `at least 1` in the message.
+        expected: Matches,
+        /// How many times the signature matched in the slice.
+        found: usize,
+    },
+    /// A write would start or end outside its slice.
+    ///
+    /// The offset is relative to the match, so a negative one can reach before the slice.
     #[error("write at {} falls outside the slice", signed_hex(*offset))]
-    OutOfBounds { offset: i64 },
+    OutOfBounds {
+        /// Absolute file offset where the write would start: the match plus the patch's offset.
+        /// Negative when it lies before the start of the file.
+        offset: i64,
+    },
+    /// Two writes cover some of the same bytes and are not identical.
+    ///
+    /// Writes with the same range and bytes are merged silently. The error is reported on the
+    /// write that starts later; if both start together, on the later patch.
     #[error("overlaps `{other}` at {offset:#x}")]
-    Overlap { other: &'static str, offset: u64 },
+    Overlap {
+        /// The patch owning the other write; the patch itself when two of its matches overlap.
+        other: &'static str,
+        /// File offset where the overlap starts.
+        offset: u64,
+    },
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn expected_count(expected: &Matches) -> String {
-    todo!()
+    match expected {
+        Matches::All | Matches::First => "at least 1".to_owned(),
+        Matches::Exactly(n) => n.to_string(),
+    }
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn signed_hex(value: i64) -> String {
-    todo!()
+    let sign = if value < 0 { "-" } else { "" };
+    format!("{sign}{:#x}", value.unsigned_abs())
 }
 
 #[derive(Debug, thiserror::Error)]
