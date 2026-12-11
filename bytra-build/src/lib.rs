@@ -14,7 +14,6 @@ mod codegen {
 
     #[expect(unused_imports, reason = "skeleton")]
     pub(crate) use generate::generate;
-    #[expect(unused_imports, reason = "skeleton")]
     pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
 }
 

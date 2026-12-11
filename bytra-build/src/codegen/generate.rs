@@ -1,8 +1,163 @@
-use super::Module;
-use crate::error::NameError;
+use std::collections::HashMap;
+
+use proc_macro2::{Ident, Literal, TokenStream};
+use quote::{format_ident, quote};
+
+use super::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
+use crate::error::{NameError, NameErrorKind};
 
 #[expect(dead_code, reason = "skeleton")]
-#[expect(unused_variables, reason = "skeleton")]
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
-    todo!()
+    let idents = patch_idents(&module.patches)?;
+
+    let scopes = module.scopes.iter().enumerate().map(|(n, s)| scope(n, s));
+    let patches = module
+        .patches
+        .iter()
+        .zip(&idents)
+        .map(|(patch, ident)| patch_item(patch, ident));
+
+    let tokens = quote! {
+        const _: () = ::bytra::__private::check_version(#version);
+        #(#scopes)*
+        #(#patches)*
+    };
+    let file = syn::parse2::<syn::File>(tokens).expect("generated code is valid Rust");
+    Ok(prettyplease::unparse(&file))
+}
+
+fn patch_idents(patches: &[Patch]) -> Result<Vec<Ident>, Vec<NameError>> {
+    let mut idents = Vec::with_capacity(patches.len());
+    let mut errors = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+
+    for (index, patch) in patches.iter().enumerate() {
+        let Some(ident) = identifier(&patch.name) else {
+            errors.push(NameError {
+                patch: index,
+                kind: NameErrorKind::Invalid(patch.name.clone()),
+            });
+            continue;
+        };
+        if let Some(&earlier) = seen.get(&ident.to_string()) {
+            errors.push(NameError {
+                patch: index,
+                kind: NameErrorKind::Collision {
+                    name: patch.name.clone(),
+                    other: patches[earlier].name.clone(),
+                },
+            });
+            continue;
+        }
+        seen.insert(ident.to_string(), index);
+        idents.push(ident);
+    }
+
+    if errors.is_empty() {
+        Ok(idents)
+    } else {
+        Err(errors)
+    }
+}
+
+fn identifier(name: &str) -> Option<Ident> {
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    let upper = name.to_ascii_uppercase().replace('-', "_");
+    syn::parse_str::<Ident>(&upper).ok()
+}
+
+fn scope(index: usize, scope: &Scope) -> TokenStream {
+    let ident = format_ident!("SCOPE_{index}");
+    let select = select(&scope.select);
+    let area = area(&scope.area);
+    let file = &scope.rules_file;
+    quote! {
+        static #ident: ::bytra::__private::Scope = ::bytra::__private::Scope {
+            select: #select,
+            area: #area,
+            rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", #file)),
+        };
+    }
+}
+
+fn select(select: &Select) -> TokenStream {
+    match select {
+        Select::Any => quote!(::bytra::__private::Select::Any),
+        Select::Family(family) => {
+            let family = match family {
+                Family::Arm64 => quote!(Arm64),
+                Family::X86_64 => quote!(X86_64),
+            };
+            quote!(::bytra::__private::Select::Family(::bytra::__private::Family::#family))
+        }
+        Select::Subtype(subtype) => {
+            let arch = match subtype {
+                Subtype::Arm64e => quote!(Arm64e),
+                Subtype::Arm64eX1 => quote!(Arm64eX1),
+                Subtype::X86_64h => quote!(X86_64h),
+            };
+            quote!(::bytra::__private::Select::Exact(::bytra::Arch::#arch))
+        }
+    }
+}
+
+fn area(area: &Area) -> TokenStream {
+    match area {
+        Area::Whole => quote!(::bytra::__private::Area::Whole),
+        Area::Segments(segments) => {
+            quote!(::bytra::__private::Area::Segments(&[#(#segments),*]))
+        }
+        Area::Sections(sections) => {
+            let pairs = sections.iter().map(|(seg, sect)| quote!((#seg, #sect)));
+            quote!(::bytra::__private::Area::Sections(&[#(#pairs),*]))
+        }
+    }
+}
+
+fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
+    let name = &patch.name;
+    let doc = patch.description.as_ref().map(|d| {
+        let text = format!(" {d}");
+        quote!(#[doc = #text])
+    });
+    let variants = patch.variants.iter().map(variant);
+    quote! {
+        #doc
+        pub const #ident: &::bytra::Patch = &::bytra::__private::leaf(
+            #name,
+            const { &[#(#variants),*] },
+        );
+    }
+}
+
+fn variant(variant: &Variant) -> TokenStream {
+    let scope = format_ident!("SCOPE_{}", variant.scope);
+    let rule = &variant.rule;
+    let offset = Literal::i64_unsuffixed(variant.offset);
+    let data = Literal::byte_string(&variant.data);
+    let matches = match variant.matches {
+        Matches::All => quote!(All),
+        Matches::First => quote!(First),
+        Matches::Exactly(n) => {
+            let n = Literal::usize_unsuffixed(n);
+            quote!(Exactly(#n))
+        }
+    };
+    let skip = variant.skip_unmatched;
+    quote! {
+        ::bytra::__private::Variant {
+            scope: &#scope,
+            rule: #rule,
+            offset: #offset,
+            data: #data,
+            matches: ::bytra::Matches::#matches,
+            skip_unmatched: #skip,
+        }
+    }
 }
