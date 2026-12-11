@@ -18,11 +18,21 @@ impl<'p> IntoIterator for &'p Patch {
     }
 }
 
+/// How many signature matches a patch expects in each slice, and which of them it writes.
+///
+/// Matches are counted per slice, so a fat binary is checked once for every slice the patch
+/// selects. Overlapping matches each count. A count the variant does not allow, or no match at all
+/// unless unmatched slices are skipped, fails with
+/// [`PatchErrorKind::MatchCount`](crate::PatchErrorKind::MatchCount).
+///
+/// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub enum Matches {
+    /// At least one match; every match is written.
     All,
+    /// At least one match; only the one at the lowest file offset is written.
     First,
+    /// Exactly this many matches, all written. The count is at least 1.
     Exactly(usize),
 }
