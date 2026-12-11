@@ -8,7 +8,7 @@ use toml::{
 use super::{Arch, Area, Config, Matches, PatchDef, Spanned as Located};
 use crate::error::{ConfigError, ConfigErrorKind};
 
-#[expect(dead_code, reason = "called by `PatchSet::load`")]
+#[cfg_attr(not(test), expect(dead_code, reason = "called by `PatchSet::load`"))]
 pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
     let (root, syntax) = DeTable::parse_recoverable(source);
     if !syntax.is_empty() {
@@ -243,7 +243,7 @@ fn parse_signature(
     let pattern = match text.chars().next() {
         Some('@') => return Err(error_at(span, ConfigErrorKind::FileValueUnsupported)),
         Some('"' | '/' | '{') => text.to_owned(),
-        _ => format!("{{ {text} }}"),
+        _ => format!("{{{text}}}"),
     };
     Ok(Located {
         value: pattern,
@@ -294,25 +294,29 @@ fn parse_data(value: &DeValue<'_>, span: Range<usize>) -> Result<Vec<u8>, Config
             },
         )
     };
-    let mut digits = Vec::with_capacity(text.len());
-    for c in text.chars().filter(|c| !c.is_whitespace()) {
-        let digit = c
-            .to_digit(16)
-            .ok_or_else(|| bad_hex(format!("`{c}` is not a hex digit")))?;
-        digits.push(digit as u8);
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for token in text.split_whitespace() {
+        if let Some(c) = token.chars().find(|c| !c.is_ascii_hexdigit()) {
+            return Err(bad_hex(format!("`{c}` is not a hex digit")));
+        }
+        if token.len() % 2 != 0 {
+            return Err(bad_hex(format!(
+                "`{token}` has an odd number of hex digits"
+            )));
+        }
+        bytes.extend(
+            token
+                .as_bytes()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[high, low]| hex_value(high) << 4 | hex_value(low)),
+        );
     }
-    if digits.is_empty() {
+    if bytes.is_empty() {
         return Err(error_at(span, ConfigErrorKind::EmptyData));
     }
-    if digits.len() % 2 != 0 {
-        return Err(bad_hex("odd number of hex digits".to_owned()));
-    }
-    Ok(digits
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|[high, low]| high << 4 | low)
-        .collect())
+    Ok(bytes)
 }
 
 fn parse_matches(value: &DeValue<'_>, span: Range<usize>) -> Result<Matches, ConfigError> {
@@ -334,5 +338,13 @@ fn parse_matches(value: &DeValue<'_>, span: Range<usize>) -> Result<Matches, Con
             Err(_) => Err(invalid(span)),
         },
         _ => Err(invalid(span)),
+    }
+}
+
+fn hex_value(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        b'a'..=b'f' => digit - b'a' + 10,
+        _ => digit - b'A' + 10,
     }
 }

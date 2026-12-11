@@ -17,14 +17,14 @@ impl fmt::Debug for Error {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{kind}")]
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct ConfigError {
     pub(crate) span: Range<usize>,
     pub(crate) kind: ConfigErrorKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) enum ConfigErrorKind {
     #[error("{0}")]
     Syntax(String),
