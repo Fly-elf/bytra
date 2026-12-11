@@ -14,16 +14,28 @@ pub(crate) struct Diagnostic {
 }
 
 impl fmt::Display for Diagnostic {
-    #[expect(unused_variables, reason = "skeleton")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        match &self.location {
+            Some(location) => write!(
+                f,
+                "{}:{}:{}: {}",
+                location.path.display(),
+                location.line,
+                location.column,
+                self.message
+            ),
+            None => f.write_str(&self.message),
+        }
     }
 }
 
 impl Diagnostic {
-    #[expect(unused_variables, reason = "skeleton")]
     pub(crate) fn list(diagnostics: &[Diagnostic]) -> String {
-        todo!()
+        diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
