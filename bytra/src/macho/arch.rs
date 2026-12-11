@@ -7,16 +7,43 @@ const CPU_TYPE_X86_64: u32 = macho::CPU_TYPE_X86_64.0;
 // The high byte of `cpusubtype` carries capability bits, not the subtype.
 const CPU_SUBTYPE_ID_MASK: u32 = !macho::CPU_SUBTYPE_MASK;
 
+/// A Mach-O slice architecture: a CPU type plus its exact subtype.
+///
+/// Subtypes within a family share the base instruction set but compile to different code, so a
+/// signature that matches one slice may not match another of the same family. The capability bits
+/// the linker stores in the high byte of the subtype are ignored.
+///
+/// The `Display` form is the name `lipo` uses: `arm64`, `arm64e`, `arm64e.x1`, `x86_64`, `x86_64h`.
+/// A subtype without a name of its own prints as the family and the subtype number.
+///
+/// # Examples
+///
+/// ```
+/// use bytra::Arch;
+///
+/// assert_eq!(Arch::Arm64e.to_string(), "arm64e");
+/// assert_eq!(Arch::X86_64h.to_string(), "x86_64h");
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub enum Arch {
+    /// Base 64-bit ARM (`arm64`, subtype 0).
     Arm64,
+    /// ARM64 with pointer authentication (`arm64e`, subtype 2), as in current macOS system binaries.
     Arm64e,
+    /// `arm64e` built for newer AArch64 extensions (`arm64e.x1`, subtype 12).
     Arm64eX1,
+    /// Base 64-bit Intel (`x86_64`, subtype 3).
     X86_64,
+    /// Intel Haswell and later (`x86_64h`, subtype 8).
     X86_64h,
-    Other { cpu_type: u32, cpu_subtype: u32 },
+    /// An ARM64 or x86-64 slice with a subtype that has no variant of its own.
+    Other {
+        /// The raw Mach-O CPU type: that of ARM64 or of x86-64.
+        cpu_type: u32,
+        /// The CPU subtype with the capability bits cleared.
+        cpu_subtype: u32,
+    },
 }
 
 impl Arch {
