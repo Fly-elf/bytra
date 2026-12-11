@@ -10,7 +10,7 @@ use crate::error::{NameError, NameErrorKind};
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
     let idents = patch_idents(&module.patches)?;
 
-    let scopes = module.scopes.iter().enumerate().map(|(n, s)| scope(n, s));
+    let scopes = scopes_module(&module.scopes);
     let patches = module
         .patches
         .iter()
@@ -19,7 +19,7 @@ pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<Nam
 
     let tokens = quote! {
         const _: () = ::bytra::__private::check_version(#version);
-        #(#scopes)*
+        #scopes
         #(#patches)*
     };
     let file = syn::parse2::<syn::File>(tokens).expect("generated code is valid Rust");
@@ -72,13 +72,25 @@ fn identifier(name: &str) -> Option<Ident> {
     syn::parse_str::<Ident>(&upper).ok()
 }
 
+fn scopes_module(scopes: &[Scope]) -> TokenStream {
+    if scopes.is_empty() {
+        return TokenStream::new();
+    }
+    let statics = scopes.iter().enumerate().map(|(n, s)| scope(n, s));
+    quote! {
+        mod __scopes {
+            #(#statics)*
+        }
+    }
+}
+
 fn scope(index: usize, scope: &Scope) -> TokenStream {
     let ident = format_ident!("SCOPE_{index}");
     let select = select(&scope.select);
     let area = area(&scope.area);
     let file = &scope.rules_file;
     quote! {
-        static #ident: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        pub(super) static #ident: ::bytra::__private::Scope = ::bytra::__private::Scope {
             select: #select,
             area: #area,
             rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", #file)),
@@ -152,7 +164,7 @@ fn variant(variant: &Variant) -> TokenStream {
     let skip = variant.skip_unmatched;
     quote! {
         ::bytra::__private::Variant {
-            scope: &#scope,
+            scope: &__scopes::#scope,
             rule: #rule,
             offset: #offset,
             data: #data,
