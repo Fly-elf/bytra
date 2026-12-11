@@ -32,7 +32,7 @@ mod macho {
     mod parse;
 
     pub use arch::{Arch, Family};
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use parse::{Slice, parse};
 }
 
