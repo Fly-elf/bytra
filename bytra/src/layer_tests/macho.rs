@@ -434,6 +434,35 @@ fn malformed_cases() -> Vec<(&'static str, Vec<u8>)> {
         u32::try_from(IMAGE_LEN).unwrap(),
     );
     let in_load_commands = image(CPU_TYPE_ARM64, 0).load_commands_end() - 8;
+    let text_first = || {
+        Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+            .segment(
+                "__TEXT",
+                0,
+                0x2000,
+                vec![Section::new("__text", 0x1000, 0x100)],
+            )
+            .segment("__DATA", 0x2000, 0x1000, vec![])
+            .build()
+    };
+    let mut command_below_its_header = text_first();
+    set_u32_le(
+        &mut command_below_its_header,
+        HEADER_64_LEN + CMDSIZE_OFFSET,
+        4,
+    );
+    let mut segment_command_cut_short = text_first();
+    set_u32_le(
+        &mut segment_command_cut_short,
+        HEADER_64_LEN + CMDSIZE_OFFSET,
+        16,
+    );
+    let mut nsects_past_the_command = text_first();
+    set_u32_le(
+        &mut nsects_past_the_command,
+        HEADER_64_LEN + NSECTS_OFFSET,
+        4,
+    );
 
     let segment_past_end = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
         .segment("__TEXT", 0, 0x2000, vec![])
@@ -499,6 +528,15 @@ fn malformed_cases() -> Vec<(&'static str, Vec<u8>)> {
             thin[..in_load_commands].to_vec(),
         ),
         ("sizeofcmds past the end", too_many_cmds),
+        (
+            "load command size below its header",
+            command_below_its_header,
+        ),
+        (
+            "segment command shorter than a segment",
+            segment_command_cut_short,
+        ),
+        ("nsects past the segment command", nsects_past_the_command),
         ("segment past the end", segment_past_end),
         ("section past the end", section_past_end),
         ("segment offset overflowing", segment_offset_overflow),
@@ -530,4 +568,145 @@ fn malformed_input_is_rejected_with_a_reason() {
             Err(error) => assert!(!error.0.is_empty(), "{case}: empty reason"),
         }
     }
+}
+
+#[test]
+fn thin_64_is_read_in_either_byte_order() {
+    let data = image(CPU_TYPE_ARM64, CPU_SUBTYPE_CAPS | CPU_SUBTYPE_ARM64E)
+        .big_endian()
+        .build();
+    let slice = only_slice(&data);
+    assert_eq!(slice.arch, Arch::Arm64e);
+    assert_eq!(slice.range, 0..data.len());
+    assert_segments(&slice, 0);
+    assert_sections(&slice, 0);
+}
+
+#[test]
+fn fat_without_entries_yields_no_slices() {
+    for (magic, fat) in [
+        ("FAT_MAGIC", Fat::new_32()),
+        ("FAT_MAGIC_64", Fat::new_64()),
+    ] {
+        let (data, _) = fat.build();
+        assert!(parsed(&data).is_empty(), "{magic}");
+    }
+}
+
+#[test]
+fn fat_slices_follow_file_offsets_not_table_order() {
+    for (magic, wide, fat) in [
+        ("FAT_MAGIC", false, Fat::new_32()),
+        ("FAT_MAGIC_64", true, Fat::new_64()),
+    ] {
+        let (mut data, file_ranges) = fat
+            .slice(
+                CPU_TYPE_X86_64,
+                CPU_SUBTYPE_X86_64_ALL,
+                image(CPU_TYPE_X86_64, 3).build(),
+            )
+            .slice(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, arm64())
+            .build();
+        swap_fat_entries(&mut data, wide, 0, 1);
+        let slices = parsed(&data);
+        assert_eq!(archs(&slices), [Arch::X86_64, Arch::Arm64], "{magic}");
+        assert_eq!(ranges(&slices), file_ranges, "{magic}");
+    }
+}
+
+#[test]
+fn unsupported_fat_slices_are_neither_range_checked_nor_parsed() {
+    let (mut data, file_ranges) = Fat::new_32()
+        .slice(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, arm64())
+        .slice(CPU_TYPE_X86, CPU_SUBTYPE_I386_ALL, vec![0xab; 0x100])
+        .slice(CPU_TYPE_POWERPC64, 0, vec![0xcd; 0x100])
+        .build();
+    let ppc_offset = fat_entry_offset(false, 2) + 8;
+    set_u32_be(&mut data, ppc_offset, u32::MAX - 0x10);
+    let slices = parsed(&data);
+    assert_eq!(archs(&slices), [Arch::Arm64]);
+    assert_eq!(ranges(&slices), [file_ranges[0].clone()]);
+}
+
+#[test]
+fn ranges_past_the_slice_end_are_malformed_even_inside_the_file() {
+    let segment_past_slice = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment("__TEXT", 0, 0x2000, vec![])
+        .segment("__LINKEDIT", 0x3000, 0x2000, vec![])
+        .build();
+    let section_past_slice = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment(
+            "__TEXT",
+            0,
+            0x4000,
+            vec![Section::new("__text", 0x3f80, 0x100)],
+        )
+        .build();
+    for (case, first) in [
+        ("segment", segment_past_slice),
+        ("section", section_past_slice),
+    ] {
+        for fat in [Fat::new_32(), Fat::new_64()] {
+            let (data, _) = fat
+                .slice(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, first.clone())
+                .slice(
+                    CPU_TYPE_X86_64,
+                    CPU_SUBTYPE_X86_64_ALL,
+                    image(CPU_TYPE_X86_64, 3).build(),
+                )
+                .build();
+            match parse(&data) {
+                Ok(slices) => panic!("{case}: parsed {} slices", slices.len()),
+                Err(error) => assert!(!error.0.is_empty(), "{case}: empty reason"),
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_section_is_none() {
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment(
+            "__TEXT",
+            0,
+            0x4000,
+            vec![Section::new("__empty", 0x1000, 0)],
+        )
+        .build();
+    assert_eq!(only_slice(&data).section("__TEXT", "__empty"), None);
+}
+
+#[test]
+fn section_of_a_segment_without_file_bytes_is_none() {
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment("__TEXT", 0, 0x2000, vec![])
+        .segment(
+            "__DATA",
+            0x2000,
+            0,
+            vec![Section::new("__data", 0x2000, 0x100)],
+        )
+        .build();
+    let slice = only_slice(&data);
+    assert_eq!(slice.segment("__DATA"), None);
+    assert_eq!(slice.section("__DATA", "__data"), None);
+}
+
+#[test]
+fn non_segment_load_commands_are_skipped() {
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .command(LC_UUID, &[0x5a; 16])
+        .segment(
+            "__TEXT",
+            0,
+            0x2000,
+            vec![Section::new("__text", 0x1000, 0x100)],
+        )
+        .command(LC_MAIN, &[0; 16])
+        .segment("__DATA", 0x2000, 0x1000, vec![])
+        .build();
+    let slice = only_slice(&data);
+    assert_eq!(slice.segment("__TEXT"), Some(0..0x2000));
+    assert_eq!(slice.section("__TEXT", "__text"), Some(0x1000..0x1100));
+    assert_eq!(slice.segment("__DATA"), Some(0x2000..0x3000));
 }

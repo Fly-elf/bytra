@@ -26,6 +26,8 @@ fn unknown_subtype_displays_its_family_and_subtype() {
         (CPU_TYPE_ARM64, 7, "arm64 (subtype 7)"),
         (CPU_TYPE_X86_64, 4, "x86_64 (subtype 4)"),
         (CPU_TYPE_X86_64, 0, "x86_64 (subtype 0)"),
+        (CPU_TYPE_ARM64, 13, "arm64 (subtype 13)"),
+        (CPU_TYPE_X86_64, 255, "x86_64 (subtype 255)"),
     ];
     for (cpu_type, cpu_subtype, expected) in cases {
         let arch = Arch::Other {

@@ -31,6 +31,14 @@ pub const CPU_SUBTYPE_X86_64_H: u32 = 8;
 /// Capability bit of the subtype's high byte, as set on system binaries (`0x80000002` = arm64e).
 pub const CPU_SUBTYPE_CAPS: u32 = 0x8000_0000;
 
+pub const LC_SEGMENT_64: u32 = 0x19;
+pub const LC_UUID: u32 = 0x1b;
+pub const LC_MAIN: u32 = 0x8000_0028;
+
+/// Offsets inside an `LC_SEGMENT_64` command: `cmdsize`, `nsects`.
+pub const CMDSIZE_OFFSET: usize = 4;
+pub const NSECTS_OFFSET: usize = 64;
+
 pub const S_REGULAR: u32 = 0x0;
 pub const S_ZEROFILL: u32 = 0x1;
 pub const S_GB_ZEROFILL: u32 = 0xc;
@@ -44,7 +52,6 @@ pub const HEADER_64_LEN: usize = 32;
 const MH_MAGIC: u32 = 0xfeed_face;
 const MH_MAGIC_64: u32 = 0xfeed_facf;
 const MH_EXECUTE: u32 = 2;
-const LC_SEGMENT_64: u32 = 0x19;
 const FAT_MAGIC: u32 = 0xcafe_babe;
 const FAT_MAGIC_64: u32 = 0xcafe_babf;
 const SEGMENT_64_LEN: usize = 72;
@@ -88,14 +95,15 @@ struct Segment {
     sections: Vec<Section>,
 }
 
-/// A little-endian 64-bit Mach-O image of `len` bytes: header, one `LC_SEGMENT_64` per `segment` call in
-/// call order, zeros elsewhere, then the planted bytes. Ranges are not checked against `len`, so
-/// malformed images can be built too.
+/// A 64-bit Mach-O image of `len` bytes, little-endian unless `big_endian`: header, one load command per
+/// `segment` (`LC_SEGMENT_64`) or `command` call in call order, zeros elsewhere, then the planted bytes. Ranges are not checked against
+/// `len`, so malformed images can be built too.
 pub struct Thin64 {
     cpu_type: u32,
     cpu_subtype: u32,
     len: usize,
-    segments: Vec<Segment>,
+    big_endian: bool,
+    commands: Vec<Command>,
     planted: Vec<(usize, Vec<u8>)>,
 }
 
@@ -105,9 +113,16 @@ impl Thin64 {
             cpu_type,
             cpu_subtype,
             len,
-            segments: Vec::new(),
+            big_endian: false,
+            commands: Vec::new(),
             planted: Vec::new(),
         }
+    }
+
+    /// Encodes every header field big-endian: the magic reads `MH_CIGAM_64` on a little-endian host.
+    pub fn big_endian(mut self) -> Self {
+        self.big_endian = true;
+        self
     }
 
     pub fn segment(
@@ -117,12 +132,18 @@ impl Thin64 {
         filesize: u64,
         sections: Vec<Section>,
     ) -> Self {
-        self.segments.push(Segment {
+        self.commands.push(Command::Segment(Segment {
             name,
             fileoff,
             filesize,
             sections,
-        });
+        }));
+        self
+    }
+
+    /// Adds a load command other than `LC_SEGMENT_64`: `cmd`, `cmdsize`, then `payload` (pad it to 8 bytes).
+    pub fn command(mut self, cmd: u32, payload: &[u8]) -> Self {
+        self.commands.push(Command::Raw(cmd, payload.to_vec()));
         self
     }
 
@@ -136,31 +157,42 @@ impl Thin64 {
     pub fn load_commands_end(&self) -> usize {
         HEADER_64_LEN
             + self
-                .segments
+                .commands
                 .iter()
-                .map(|s| SEGMENT_64_LEN + SECTION_64_LEN * s.sections.len())
+                .map(|c| match c {
+                    Command::Segment(s) => SEGMENT_64_LEN + SECTION_64_LEN * s.sections.len(),
+                    Command::Raw(_, payload) => 8 + payload.len(),
+                })
                 .sum::<usize>()
     }
 
     pub fn build(&self) -> Vec<u8> {
-        let mut cmds = Vec::new();
-        for segment in &self.segments {
-            encode_segment(segment, &mut cmds);
+        let mut cmds = Encoder::new(self.big_endian);
+        for command in &self.commands {
+            match command {
+                Command::Segment(segment) => cmds.segment(segment),
+                Command::Raw(cmd, payload) => {
+                    cmds.u32(*cmd);
+                    cmds.u32(u32::try_from(8 + payload.len()).unwrap());
+                    cmds.bytes.extend_from_slice(payload);
+                }
+            }
         }
-        let mut out = Vec::with_capacity(self.len);
+        let mut out = Encoder::new(self.big_endian);
         for field in [
             MH_MAGIC_64,
             self.cpu_type,
             self.cpu_subtype,
             MH_EXECUTE,
-            u32::try_from(self.segments.len()).unwrap(),
-            u32::try_from(cmds.len()).unwrap(),
+            u32::try_from(self.commands.len()).unwrap(),
+            u32::try_from(cmds.bytes.len()).unwrap(),
             0,
             0,
         ] {
-            out.extend_from_slice(&field.to_le_bytes());
+            out.u32(field);
         }
-        out.extend_from_slice(&cmds);
+        let mut out = out.bytes;
+        out.extend_from_slice(&cmds.bytes);
         assert!(
             out.len() <= self.len,
             "headers ({} bytes) exceed the image length {}",
@@ -175,31 +207,72 @@ impl Thin64 {
     }
 }
 
-fn encode_segment(segment: &Segment, out: &mut Vec<u8>) {
-    let vmaddr = VM_BASE.wrapping_add(segment.fileoff);
-    let vmsize = segment.filesize.max(0x1000);
-    let cmdsize = SEGMENT_64_LEN + SECTION_64_LEN * segment.sections.len();
-    put_u32(out, LC_SEGMENT_64);
-    put_u32(out, u32::try_from(cmdsize).unwrap());
-    out.extend_from_slice(&name16(segment.name));
-    for field in [vmaddr, vmsize, segment.fileoff, segment.filesize] {
-        out.extend_from_slice(&field.to_le_bytes());
+enum Command {
+    Segment(Segment),
+    Raw(u32, Vec<u8>),
+}
+
+struct Encoder {
+    big_endian: bool,
+    bytes: Vec<u8>,
+}
+
+impl Encoder {
+    fn new(big_endian: bool) -> Self {
+        Self {
+            big_endian,
+            bytes: Vec::new(),
+        }
     }
-    for field in [7, 3, u32::try_from(segment.sections.len()).unwrap(), 0] {
-        put_u32(out, field);
-    }
-    for section in &segment.sections {
-        let addr = if section.offset == 0 {
-            vmaddr.wrapping_add(segment.filesize)
+
+    fn u32(&mut self, value: u32) {
+        let bytes = if self.big_endian {
+            value.to_be_bytes()
         } else {
-            vmaddr.wrapping_add(u64::from(section.offset).saturating_sub(segment.fileoff))
+            value.to_le_bytes()
         };
-        out.extend_from_slice(&name16(section.name));
-        out.extend_from_slice(&name16(segment.name));
-        out.extend_from_slice(&addr.to_le_bytes());
-        out.extend_from_slice(&section.size.to_le_bytes());
-        for field in [section.offset, 0, 0, 0, section.flags, 0, 0, 0] {
-            put_u32(out, field);
+        self.bytes.extend_from_slice(&bytes);
+    }
+
+    fn u64(&mut self, value: u64) {
+        let bytes = if self.big_endian {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        self.bytes.extend_from_slice(&bytes);
+    }
+
+    fn name(&mut self, name: &str) {
+        self.bytes.extend_from_slice(&name16(name));
+    }
+
+    fn segment(&mut self, segment: &Segment) {
+        let vmaddr = VM_BASE.wrapping_add(segment.fileoff);
+        let vmsize = segment.filesize.max(0x1000);
+        let cmdsize = SEGMENT_64_LEN + SECTION_64_LEN * segment.sections.len();
+        self.u32(LC_SEGMENT_64);
+        self.u32(u32::try_from(cmdsize).unwrap());
+        self.name(segment.name);
+        for field in [vmaddr, vmsize, segment.fileoff, segment.filesize] {
+            self.u64(field);
+        }
+        for field in [7, 3, u32::try_from(segment.sections.len()).unwrap(), 0] {
+            self.u32(field);
+        }
+        for section in &segment.sections {
+            let addr = if section.offset == 0 {
+                vmaddr.wrapping_add(segment.filesize)
+            } else {
+                vmaddr.wrapping_add(u64::from(section.offset).saturating_sub(segment.fileoff))
+            };
+            self.name(section.name);
+            self.name(segment.name);
+            self.u64(addr);
+            self.u64(section.size);
+            for field in [section.offset, 0, 0, 0, section.flags, 0, 0, 0] {
+                self.u32(field);
+            }
         }
     }
 }
@@ -277,6 +350,29 @@ impl Fat {
         }
         (out, ranges)
     }
+}
+
+/// Byte offset of arch entry `index` in a fat file's table (`wide` = `FAT_MAGIC_64`); the entry holds
+/// `cputype`, `cpusubtype`, then the slice offset (`u32` or `u64`, big-endian).
+pub fn fat_entry_offset(wide: bool, index: usize) -> usize {
+    8 + index * if wide { 32 } else { 20 }
+}
+
+/// Swaps two arch entries of a fat file's table, leaving the slices in place: table order then differs
+/// from offset order.
+pub fn swap_fat_entries(bytes: &mut [u8], wide: bool, a: usize, b: usize) {
+    let len = fat_entry_offset(wide, 1) - fat_entry_offset(wide, 0);
+    let (a, b) = (
+        fat_entry_offset(wide, a.min(b)),
+        fat_entry_offset(wide, a.max(b)),
+    );
+    let (head, tail) = bytes.split_at_mut(b);
+    head[a..a + len].swap_with_slice(&mut tail[..len]);
+}
+
+/// Overwrites a big-endian `u32` at `at`: corrupts a fat header field in place.
+pub fn set_u32_be(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
 }
 
 /// Overwrites a little-endian `u32` at `at`: corrupts a header field in place.
