@@ -249,11 +249,100 @@ fn parse_reports_a_non_table_top_level_key() {
 }
 
 #[test]
-fn parse_reports_a_non_table_key_after_the_patches() {
+fn parse_reads_a_key_after_a_header_as_part_of_that_patch() {
     let src = format!("{}\nanswer = 42\n", doc(&[SIG, DATA]));
     let error = single_error(&src);
-    assert_eq!(error.kind, Kind::NotATable("answer".into()));
-    assert_within(&src, &error.span, "answer = 42");
+    assert_eq!(error.kind, Kind::UnknownKey("answer".into()));
+    assert_key_span(&src, &error.span, "answer");
+}
+
+#[test]
+fn parse_reports_keys_of_later_features_as_unknown() {
+    for key in ["address", "asm", "expect"] {
+        let src = with(&format!("{key} = \"x\""));
+        let error = single_error(&src);
+        assert_eq!(error.kind, Kind::UnknownKey(key.into()), "{key}");
+        assert_key_span(&src, &error.span, key);
+    }
+}
+
+#[test]
+fn parse_reports_an_arch_variant_sub_table_as_an_unknown_key() {
+    let src = format!("{}\n[p.arm64]\ndata = \"91\"\n", doc(&[SIG, DATA]));
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::UnknownKey("arm64".into()));
+    assert_key_span(&src, &error.span, "arm64");
+}
+
+#[test]
+fn parse_reads_a_patch_written_as_an_inline_table() {
+    let src = "p = { signature = \"48 89\", data = \"90\", offset = 2 }\n";
+    let patch = one(src);
+
+    assert_eq!(patch.name.value, "p");
+    assert_key_span(src, &patch.name.span, "p");
+    assert_eq!(patch.signature.value, "{48 89}");
+    assert_eq!(patch.data, vec![0x90]);
+    assert_eq!(patch.offset, 2);
+}
+
+#[test]
+fn parse_reports_the_errors_of_an_inline_table_patch() {
+    let src = "p = { signature = \"48\", bogus = 1 }\n";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let unknown = errors
+        .iter()
+        .find(|e| e.kind == Kind::UnknownKey("bogus".into()))
+        .expect("unknown key");
+    assert_key_span(src, &unknown.span, "bogus");
+    let missing = errors
+        .iter()
+        .find(|e| e.kind == Kind::MissingKey("data"))
+        .expect("missing data");
+    assert_key_span(src, &missing.span, "p");
+}
+
+#[test]
+fn parse_keeps_file_order_between_tables_and_inline_patches() {
+    let src = "z = { signature = \"01\", data = \"02\" }\n\n\
+               [a]\nsignature = \"03\"\ndata = \"04\"\n";
+    let names: Vec<_> = ok(src).patches.into_iter().map(|p| p.name.value).collect();
+    assert_eq!(names, ["z", "a"]);
+}
+
+#[test]
+fn parse_treats_arch_values_as_case_sensitive() {
+    for value in ["ARM64", "Arm64", "X86_64", "arm64E", "Arm64e.x1"] {
+        let error = single_error(&with(&format!("arch = \"{value}\"")));
+        assert_eq!(
+            error.kind,
+            Kind::UnknownArch(value.into()),
+            "arch = {value}"
+        );
+    }
+}
+
+#[test]
+fn parse_takes_quoted_patch_names_as_written() {
+    let src = "[\"my patch\"]\nsignature = \"48\"\ndata = \"90\"\n";
+    assert_eq!(one(src).name.value, "my patch");
+
+    let src = "[\"1st-patch\"]\nsignature = \"48\"\ndata = \"90\"\n";
+    assert_eq!(one(src).name.value, "1st-patch");
+}
+
+#[test]
+fn parse_rejects_whitespace_inside_a_hex_byte() {
+    for value in ["9 0", "de a d", "90 9 0"] {
+        let src = with_data(&format!("data = \"{value}\""));
+        let error = single_error(&src);
+        assert!(
+            matches!(error.kind, Kind::BadHex { key: "data", .. }),
+            "data = {value:?}: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -911,4 +1000,37 @@ fn parse_handles_crlf_line_endings() {
 
     assert_eq!(error.kind, Kind::UnknownKey("bogus".into()));
     assert_key_span(src, &error.span, "bogus");
+}
+
+#[test]
+fn parse_reports_out_of_range_integers_as_wrong_type() {
+    let cases = [
+        ("matches = 99999999999999999999", "matches"),
+        ("offset = 99999999999999999999", "offset"),
+        ("offset = \"99999999999999999999\"", "offset"),
+        ("offset = \"-0x8000000000000001\"", "offset"),
+        ("offset = \"0x8000000000000000\"", "offset"),
+    ];
+    for (line, key) in cases {
+        let error = single_error(&with(line));
+        assert!(
+            matches!(error.kind, Kind::WrongType { key: k, .. } if k == key),
+            "{line}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_reads_offsets_at_the_i64_limits() {
+    let cases = [
+        ("\"9223372036854775807\"", i64::MAX),
+        ("\"0x7fffffffffffffff\"", i64::MAX),
+        ("\"-9223372036854775808\"", i64::MIN),
+        ("\"-0x8000000000000000\"", i64::MIN),
+        ("-9223372036854775808", i64::MIN),
+    ];
+    for (literal, expected) in cases {
+        let patch = one(&with(&format!("offset = {literal}")));
+        assert_eq!(patch.offset, expected, "offset = {literal}");
+    }
 }
