@@ -65,14 +65,14 @@ pub(crate) struct RuleError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{kind}")]
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct NameError {
     pub(crate) patch: usize,
     pub(crate) kind: NameErrorKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) enum NameErrorKind {
     #[error("patch name `{0}` must start with a letter or `_` and use only `A-Z a-z 0-9 _ -`")]
     Invalid(String),

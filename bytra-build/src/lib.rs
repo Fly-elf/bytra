@@ -12,7 +12,7 @@ mod codegen {
     mod generate;
     mod model;
 
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use generate::generate;
     pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
 }
