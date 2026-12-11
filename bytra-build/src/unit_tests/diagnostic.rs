@@ -94,6 +94,18 @@ fn list_puts_each_diagnostic_on_its_own_line_in_order() {
 }
 
 #[test]
+fn list_joins_with_newlines_and_no_trailing_one() {
+    let list = Diagnostic::list(&[bare("one"), bare("two")]);
+
+    assert_eq!(list, "one\ntwo");
+}
+
+#[test]
+fn list_of_nothing_is_empty() {
+    assert_eq!(Diagnostic::list(&[]), "");
+}
+
+#[test]
 fn list_lines_match_the_display_of_each_diagnostic() {
     let diagnostics = [
         at("a.toml", 1, 1, "one"),

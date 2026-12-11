@@ -81,11 +81,6 @@ fn assert_located(diagnostic: &Diagnostic, root: &Path, line: usize, columns: &[
     );
 }
 
-fn sorted(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    diagnostics.sort_by_key(|d| d.location.as_ref().map(|l| (l.line, l.column)));
-    diagnostics
-}
-
 fn column_of(line: &str, fragment: &str) -> usize {
     let byte = line
         .find(fragment)
@@ -117,7 +112,7 @@ fn load_reads_a_minimal_patch_with_defaults() {
     assert_eq!(set.scopes()[0].area, None);
     let found = hits(&set.scopes()[0], &[0x00, 0x48, 0x89, 0x00]);
     assert_eq!(found["p0"], vec![1..3]);
-    assert_eq!(set.files(), [fx.root.clone()]);
+    assert_eq!(set.files(), std::slice::from_ref(&fx.root));
 }
 
 #[test]
@@ -230,7 +225,7 @@ fn load_accepts_an_empty_file() {
 
     assert!(set.patches().is_empty());
     assert!(set.scopes().is_empty());
-    assert_eq!(set.files(), [fx.root.clone()]);
+    assert_eq!(set.files(), std::slice::from_ref(&fx.root));
 }
 
 #[test]
@@ -308,6 +303,36 @@ fn load_separates_scopes_by_arch_and_area() {
         assert_eq!(set.scopes().len(), expected, "{first:?} vs {second:?}");
         assert_eq!(scopes[0] == scopes[1], shared, "{first:?} vs {second:?}");
     }
+}
+
+#[test]
+fn load_compares_a_segment_list_as_written() {
+    let src = "\
+a = { segment = [\"__TEXT\", \"__DATA\"], signature = \"01\", data = \"02\" }
+b = { segment = [\"__DATA\", \"__TEXT\"], signature = \"03\", data = \"04\" }
+c = { segment = [\"__TEXT\", \"__DATA\"], signature = \"05\", data = \"06\" }
+";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(set.scopes().len(), 2);
+    let indexes: Vec<_> = set.patches().iter().map(|p| p.variants[0].scope).collect();
+    assert_eq!(indexes, [0, 1, 0]);
+}
+
+#[test]
+fn load_reports_config_and_rule_errors_in_source_order_across_scopes() {
+    let src = "\
+a = { arch = \"x86_64\", signature = \"4\", data = \"01\" }
+b = { arch = \"arm64\", signature = \"5\", data = \"02\" }
+c = { arch = \"x86_64\", signature = \"6\", data = \"03\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    let lines: Vec<_> = diagnostics
+        .iter()
+        .map(|d| d.location.as_ref().unwrap().line)
+        .collect();
+    assert_eq!(lines, [1, 2, 3]);
 }
 
 #[test]
@@ -498,7 +523,6 @@ fn load_reports_every_config_error() {
                [b]\nsignature = \"03\"\n\n\
                [c]\nsignature = \"05\"\ndata = \"06\"\nsecond = 2\n";
     let (fx, diagnostics) = load_err(src);
-    let diagnostics = sorted(diagnostics);
 
     assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
     assert_located(&diagnostics[0], &fx.root, 4, &[1]);
@@ -642,7 +666,6 @@ signature = \"/a(/\"
 data = \"04\"
 ";
     let (fx, diagnostics) = load_err(src);
-    let diagnostics = sorted(diagnostics);
 
     assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
     assert_located(&diagnostics[0], &fx.root, 3, &[13, 14]);
