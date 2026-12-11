@@ -57,7 +57,7 @@ pub(crate) enum ConfigErrorKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct RuleError {
     pub(crate) rule: usize,
     pub(crate) message: String,

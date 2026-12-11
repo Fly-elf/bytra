@@ -23,7 +23,6 @@ mod config {
     mod parse;
 
     pub(crate) use model::{Arch, Area, Config, Matches, PatchDef, Spanned};
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use parse::parse;
 }
 
@@ -31,9 +30,8 @@ mod patch {
     mod model;
     mod set;
 
-    #[expect(unused_imports, reason = "skeleton")]
     pub(crate) use model::{Patch, Scope, Variant};
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use set::PatchSet;
 }
 
