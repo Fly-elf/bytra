@@ -1,7 +1,9 @@
-use std::{io, path::Path};
+use std::{fs::OpenOptions, io, os::unix::fs::FileExt, path::Path};
 
-#[expect(dead_code, reason = "skeleton")]
-#[expect(unused_variables, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) fn write(path: &Path, writes: &[(u64, &[u8])]) -> io::Result<()> {
-    todo!()
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    writes
+        .iter()
+        .try_for_each(|&(offset, bytes)| file.write_all_at(bytes, offset))
 }
