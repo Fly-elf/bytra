@@ -1,10 +1,12 @@
 use std::ops::Range;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(dead_code, reason = "skeleton")]
 pub(crate) struct Config {
     pub(crate) patches: Vec<PatchDef>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(dead_code, reason = "skeleton")]
 pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
@@ -19,7 +21,6 @@ pub(crate) struct PatchDef {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Arch {
     Arm64,
     X86_64,
@@ -29,14 +30,12 @@ pub(crate) enum Arch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Area {
     Segments(Vec<String>),
     Sections(Vec<(String, String)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Matches {
     All,
     First,
@@ -44,7 +43,6 @@ pub(crate) enum Matches {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) struct Spanned<T> {
     pub(crate) value: T,
     pub(crate) span: Range<usize>,

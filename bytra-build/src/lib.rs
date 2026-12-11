@@ -22,7 +22,6 @@ mod config {
     mod model;
     mod parse;
 
-    #[expect(unused_imports, reason = "skeleton")]
     pub(crate) use model::{Arch, Area, Config, Matches, PatchDef, Spanned};
     #[expect(unused_imports, reason = "skeleton")]
     pub(crate) use parse::parse;
