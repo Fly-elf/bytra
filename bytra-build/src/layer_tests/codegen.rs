@@ -321,13 +321,21 @@ fn a_hostile_description_still_gives_valid_source() {
         "closes a block */ and opens /* another",
         "ends with a backslash \\",
         "*/ fn injected() {} /*",
+        "\n*/ pub fn injected() {}\n/*",
         "tab\tand unicode: caffè ☕",
         "",
     ];
     for description in descriptions {
         let patch = patch("hostile", Some(description), vec![variant(0, &[0x90])]);
         let src = source(&one(patch, vec![any_scope()]));
-        assert!(!src.contains("fn injected"), "{description:?}\n{src}");
+        let file: syn::File = syn::parse_str(&src).expect("valid Rust");
+        let fns = file
+            .items
+            .iter()
+            .filter(|item| matches!(item, syn::Item::Fn(_)))
+            .count();
+        assert_eq!(fns, 0, "{description:?}\n{src}");
+        assert_eq!(file.items.len(), 3, "{description:?}\n{src}");
     }
 }
 
@@ -359,18 +367,53 @@ fn the_rules_file_name_comes_from_the_scope() {
 }
 
 #[test]
-fn scopes_are_numbered_in_order_and_variants_point_at_theirs() {
+fn scopes_are_numbered_in_order_inside_a_private_module() {
     let scopes = (0..3)
         .map(|n| scope(Select::Any, Area::Whole, &format!("scope_{n}.yarac")))
         .collect();
     let module = one(patch("last", None, vec![variant(2, &[0x90])]), scopes);
     let src = source(&module);
-    for n in 0..3 {
-        assert!(src.contains(&format!("static SCOPE_{n}")), "{src}");
-    }
-    assert!(src.contains("&SCOPE_2"), "{src}");
-    assert!(!src.contains("&SCOPE_0"), "{src}");
-    assert!(!src.contains("&SCOPE_1"), "{src}");
+    let file: syn::File = syn::parse_str(&src).expect("valid Rust");
+
+    assert!(
+        !file.items.iter().any(|i| matches!(i, syn::Item::Static(_))),
+        "no static outside the module\n{src}"
+    );
+    let module = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Mod(module) => Some(module),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no module\n{src}"));
+    assert_eq!(module.ident, "__scopes", "{src}");
+    assert!(matches!(module.vis, syn::Visibility::Inherited), "{src}");
+    let (_, items) = module.content.as_ref().expect("inline module");
+    let names: Vec<String> = items
+        .iter()
+        .map(|item| match item {
+            syn::Item::Static(item) => item.ident.to_string(),
+            _ => panic!("not a static\n{src}"),
+        })
+        .collect();
+    assert_eq!(names, ["SCOPE_0", "SCOPE_1", "SCOPE_2"], "{src}");
+    assert!(src.contains("pub(super) static SCOPE_0"), "{src}");
+
+    assert!(src.contains("&__scopes::SCOPE_2"), "{src}");
+    assert!(!src.contains("&__scopes::SCOPE_0"), "{src}");
+    assert!(!src.contains("&__scopes::SCOPE_1"), "{src}");
+}
+
+#[test]
+fn a_patch_named_like_a_scope_static_does_not_clash() {
+    let module = one(
+        patch("scope_0", None, vec![variant(0, &[0x90])]),
+        vec![any_scope()],
+    );
+    let src = source(&module);
+    assert!(src.contains("pub const SCOPE_0:"), "{src}");
+    assert!(src.contains("&__scopes::SCOPE_0"), "{src}");
 }
 
 #[test]
@@ -584,10 +627,7 @@ fn a_group_of_three_colliding_names_reports_both_later_ones() {
     let patches: Vec<usize> = errors.iter().map(|error| error.patch).collect();
     assert_eq!(patches, vec![1, 2], "{errors:?}");
     assert_eq!(errors[0], collision(1, "a_b", "a-b"));
-    assert!(
-        matches!(&errors[1].kind, NameErrorKind::Collision { name, .. } if name == "A_B"),
-        "{errors:?}"
-    );
+    assert_eq!(errors[1], collision(2, "A_B", "a-b"));
 }
 
 #[test]
