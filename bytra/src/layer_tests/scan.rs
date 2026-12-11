@@ -275,3 +275,25 @@ fn load_panics_on_a_corrupted_blob() {
     blob[..9].fill(0xff);
     Rules::load(&blob);
 }
+
+#[test]
+#[should_panic]
+fn scan_panics_when_the_range_ends_past_the_data() {
+    let data = [0xaa, 0xbb];
+    rules(HEX_AABB).scan(&data, 0..3);
+}
+
+#[test]
+#[should_panic]
+fn scan_panics_when_the_range_starts_past_the_data() {
+    let data = [0xaa, 0xbb];
+    rules(HEX_AABB).scan(&data, 3..3);
+}
+
+#[test]
+#[should_panic]
+fn scan_panics_on_a_reversed_range() {
+    let data = [0xaa, 0xbb, 0xaa, 0xbb];
+    #[expect(clippy::reversed_empty_ranges, reason = "deliberately invalid")]
+    rules(HEX_AABB).scan(&data, 3..1);
+}
