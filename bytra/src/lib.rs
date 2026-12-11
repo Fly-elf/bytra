@@ -19,11 +19,11 @@ mod fs {
     mod stage;
     mod write;
 
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use map::Map;
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use stage::Staged;
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use write::write;
 }
 
