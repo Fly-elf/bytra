@@ -31,7 +31,7 @@ mod patch {
     mod set;
 
     pub(crate) use model::{Patch, Scope, Variant};
-    #[expect(unused_imports, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use set::PatchSet;
 }
 

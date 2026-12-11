@@ -9,7 +9,7 @@ use crate::config;
 use crate::diagnostic::{Diagnostic, Location};
 use crate::rules::{self, Rule};
 
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct PatchSet {
     patches: Vec<Patch>,
     scopes: Vec<Scope>,
@@ -23,7 +23,7 @@ struct RuleSource {
 }
 
 impl PatchSet {
-    #[expect(dead_code, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn load(root: &Path) -> Result<Self, Vec<Diagnostic>> {
         let source = fs::read_to_string(root).map_err(|error| {
             vec![Diagnostic {
@@ -112,17 +112,17 @@ impl PatchSet {
         })
     }
 
-    #[expect(dead_code, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn patches(&self) -> &[Patch] {
         &self.patches
     }
 
-    #[expect(dead_code, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn scopes(&self) -> &[Scope] {
         &self.scopes
     }
 
-    #[expect(dead_code, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn files(&self) -> &[PathBuf] {
         &self.files
     }
