@@ -7,6 +7,11 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 
+[workspace.dependencies]
+yara-x = { version = "1.25.0", default-features = false }
+thiserror = "2.0.21"
+tempfile = "3.27.0"
+
 [workspace.lints.rust]
 missing_docs = "warn"
 
