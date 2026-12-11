@@ -209,3 +209,10 @@ fn rule_error_displays_its_message() {
         "syntax error: expecting BYTE or `(`, found `4`"
     );
 }
+
+#[test]
+fn compile_of_no_rules_gives_a_valid_empty_blob() {
+    let blob = built(&[]);
+
+    assert!(hits(&blob, &[0x00, 0x01]).is_empty());
+}
