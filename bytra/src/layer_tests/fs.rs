@@ -233,8 +233,10 @@ fn staged_with_a_bare_file_name_stages_in_the_current_directory() {
     let out = PathBuf::from(format!("bytra-fs-layer-test-{}.bin", std::process::id()));
     let _cleanup = Cleanup(out.clone());
     let staged = Staged::create(&src, &out).unwrap();
-    let parent = staged.path().parent().unwrap();
-    assert!(parent == Path::new("") || parent == Path::new("."));
+    assert_eq!(
+        staged.path().parent().unwrap(),
+        std::env::current_dir().unwrap()
+    );
     staged.commit().unwrap();
     assert_eq!(read(&out), b"bare");
 }
@@ -336,4 +338,30 @@ fn write_is_visible_through_a_new_map() {
     write(&path, &[(2, b"ab")]).unwrap();
     let map = Map::open(&path).unwrap();
     assert_eq!(&*map, b"01ab456789");
+}
+
+#[test]
+fn write_applies_overlapping_writes_in_order_so_the_later_wins() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "t.bin", b"0123456789");
+    write(&path, &[(2, b"AAAA"), (4, b"BBBB")]).unwrap();
+    assert_eq!(read(&path), b"01AABBBB89");
+    write(&path, &[(4, b"CC"), (2, b"DDDD")]).unwrap();
+    assert_eq!(read(&path), b"01DDDDBB89");
+}
+
+#[test]
+fn write_past_the_end_grows_the_file() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "t.bin", b"0123");
+    write(&path, &[(6, b"XY")]).unwrap();
+    assert_eq!(read(&path), b"0123\0\0XY");
+}
+
+#[test]
+fn write_straddling_the_end_grows_the_file() {
+    let dir = TempDir::new().unwrap();
+    let path = file(&dir, "t.bin", b"0123");
+    write(&path, &[(3, b"XYZ")]).unwrap();
+    assert_eq!(read(&path), b"012XYZ");
 }
