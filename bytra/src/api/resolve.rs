@@ -8,19 +8,19 @@ use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
 use crate::{PatchError, PatchErrorKind};
 
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) enum Scan {
     Missing,
     Hits(Vec<Hit>),
 }
 
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) struct Write {
     pub(super) offset: u64,
     pub(super) bytes: &'static [u8],
 }
 
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) struct Resolved {
     pub(super) writes: Vec<Write>,
     pub(super) report: Report,
@@ -33,6 +33,7 @@ struct Scanned {
 }
 
 struct Pending {
+    order: usize,
     patch: &'static str,
     arch: Arch,
     offset: u64,
@@ -40,7 +41,7 @@ struct Pending {
     bytes: &'static [u8],
 }
 
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) fn resolve(
     patches: &[&Patch],
     slices: &[Slice],
@@ -120,6 +121,7 @@ pub(super) fn resolve(
                         .saturating_add(variant.offset);
                     match placed(start, variant.data.len(), &slice.range) {
                         Some(range) => pending.push(Pending {
+                            order: pending.len(),
                             patch: patch.name,
                             arch: slice.arch,
                             offset: wide(range.start),
@@ -239,11 +241,13 @@ fn wide(offset: usize) -> u64 {
 }
 
 // Sweep over writes sorted by offset: a write ending at or before the current start can't meet a later one.
+// `order` (input order) ranks the writes an overlap reports for one write.
 fn overlaps(sorted: &[Pending]) -> Vec<PatchError> {
     let mut errors = Vec::new();
     let mut active: Vec<&Pending> = Vec::new();
     for write in sorted {
         active.retain(|earlier| earlier.end > write.offset);
+        active.sort_unstable_by_key(|earlier| earlier.order);
         errors.extend(active.iter().map(|earlier| PatchError {
             patch: write.patch,
             arch: Some(write.arch),

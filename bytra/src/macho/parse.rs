@@ -158,7 +158,6 @@ fn malformed(reason: &str) -> Malformed {
 
 impl Slice {
     #[cfg(test)]
-    #[expect(dead_code, reason = "skeleton")]
     pub(crate) fn new(arch: Arch, range: Range<usize>) -> Self {
         Self {
             arch,
