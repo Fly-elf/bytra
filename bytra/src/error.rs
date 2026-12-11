@@ -25,16 +25,22 @@ pub struct PatchError {
 }
 
 impl fmt::Display for PatchError {
-    #[expect(unused_variables, reason = "skeleton")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        f.write_str(self.patch)?;
+        if let Some(arch) = self.arch {
+            write!(f, " [{arch}]")?;
+        }
+        write!(f, ": {}", self.kind)
     }
 }
 
 impl PatchError {
-    #[expect(unused_variables, reason = "skeleton")]
     fn list(errors: &[PatchError]) -> String {
-        todo!()
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -56,14 +62,16 @@ pub enum PatchErrorKind {
     Overlap { other: &'static str, offset: u64 },
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn expected_count(expected: &Matches) -> String {
-    todo!()
+    match expected {
+        Matches::All | Matches::First => "at least 1".to_owned(),
+        Matches::Exactly(n) => n.to_string(),
+    }
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn signed_hex(value: i64) -> String {
-    todo!()
+    let sign = if value < 0 { "-" } else { "" };
+    format!("{sign}{:#x}", value.unsigned_abs())
 }
 
 #[derive(Debug, thiserror::Error)]
