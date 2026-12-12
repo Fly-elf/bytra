@@ -24,56 +24,64 @@ pub(super) fn parse_arch(text: &str, span: Range<usize>) -> Result<Arch, ConfigE
     })
 }
 
-/// A string or a non-empty array of strings, each checked by `item` and paired with its span.
+/// A string or a non-empty array of strings, each checked in order by `item` against the entries before it.
+/// `item` fails with `None` for a malformed entry, or with the error kind of a clash.
 fn one_or_many<T>(
     value: &DeValue<'_>,
     span: Range<usize>,
     key: &'static str,
     expected: &'static str,
-    item: impl Fn(&str) -> Option<T>,
-) -> Result<Vec<(Range<usize>, T)>, ConfigError> {
-    let parse = |value: &DeValue<'_>, span: Range<usize>| {
-        value
+    mut item: impl FnMut(&str, &[T]) -> Result<T, Option<ConfigErrorKind>>,
+) -> Result<Vec<T>, ConfigError> {
+    let mut parsed = Vec::new();
+    let mut push = |value: &DeValue<'_>, span: Range<usize>| {
+        let text = value
             .as_str()
-            .and_then(&item)
-            .map(|parsed| (span.clone(), parsed))
-            .ok_or_else(|| wrong_type(span, key, expected))
+            .ok_or_else(|| wrong_type(span.clone(), key, expected))?;
+        let entry = item(text, &parsed).map_err(|kind| match kind {
+            Some(kind) => error_at(span.clone(), kind),
+            None => wrong_type(span, key, expected),
+        })?;
+        parsed.push(entry);
+        Ok(())
     };
     match value {
-        DeValue::Array(items) if items.is_empty() => Err(wrong_type(span, key, expected)),
-        DeValue::Array(items) => items
-            .iter()
-            .map(|entry| parse(entry.get_ref(), entry.span()))
-            .collect(),
-        single => parse(single, span).map(|one| vec![one]),
+        DeValue::Array(items) if items.is_empty() => return Err(wrong_type(span, key, expected)),
+        DeValue::Array(items) => {
+            for entry in items.iter() {
+                push(entry.get_ref(), entry.span())?;
+            }
+        }
+        single => push(single, span)?,
     }
+    Ok(parsed)
 }
 
 pub(super) fn parse_segment(
     value: &DeValue<'_>,
     span: Range<usize>,
 ) -> Result<Vec<Place>, ConfigError> {
-    let entries = one_or_many(
+    one_or_many(
         value,
         span,
         "segment",
         "a \"SEGMENT\" or \"SEGMENT,section\" string, or an array of them",
-        |text| match text.split_once(',') {
-            None => Some(Place::Segment(text.to_owned())),
-            Some((segment, section)) => {
-                let valid = !segment.is_empty() && !section.is_empty() && !section.contains(',');
-                valid.then(|| Place::Section(segment.to_owned(), section.to_owned()))
+        |text, earlier| {
+            let place = match text.split_once(',') {
+                None if !text.is_empty() => Place::Segment(text.to_owned()),
+                Some((segment, section))
+                    if !segment.is_empty() && !section.is_empty() && !section.contains(',') =>
+                {
+                    Place::Section(segment.to_owned(), section.to_owned())
+                }
+                _ => return Err(None),
+            };
+            match earlier.iter().find_map(|before| clash(before, &place)) {
+                Some(kind) => Err(Some(kind)),
+                None => Ok(place),
             }
         },
-    )?;
-    let mut places: Vec<Place> = Vec::with_capacity(entries.len());
-    for (span, place) in entries {
-        if let Some(kind) = places.iter().find_map(|earlier| clash(earlier, &place)) {
-            return Err(error_at(span, kind));
-        }
-        places.push(place);
-    }
-    Ok(places)
+    )
 }
 
 fn clash(earlier: &Place, later: &Place) -> Option<ConfigErrorKind> {
