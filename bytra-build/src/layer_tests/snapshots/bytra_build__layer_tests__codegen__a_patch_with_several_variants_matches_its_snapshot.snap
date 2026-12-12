@@ -1,14 +1,17 @@
 ---
 source: bytra-build/src/layer_tests/codegen.rs
+assertion_line: 444
 expression: src
 ---
 const _: () = ::bytra::__private::check_version("0.1.0");
 mod __scopes {
+    #[allow(dead_code)]
     pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
         area: ::bytra::__private::Area::Segments(&["__TEXT"]),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
     };
+    #[allow(dead_code)]
     pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Family(::bytra::__private::Family::X86_64),
         area: ::bytra::__private::Area::Whole,
@@ -16,6 +19,7 @@ mod __scopes {
     };
 }
 /// Nop on both.
+#[allow(dead_code)]
 pub const BOTH: &::bytra::Patch = &::bytra::__private::leaf(
     "both",
     const {

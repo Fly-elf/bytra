@@ -95,6 +95,7 @@ fn scope(index: usize, scope: &Scope) -> TokenStream {
     let area = area(&scope.area);
     let file = &scope.rules_file;
     quote! {
+        #[allow(dead_code)]
         pub(super) static #ident: ::bytra::__private::Scope = ::bytra::__private::Scope {
             select: #select,
             area: #area,
@@ -146,6 +147,7 @@ fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
     let variants = patch.variants.iter().map(variant);
     quote! {
         #doc
+        #[allow(dead_code)]
         pub const #ident: &::bytra::Patch = &::bytra::__private::leaf(
             #name,
             const { &[#(#variants),*] },
