@@ -1,6 +1,8 @@
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
-use crate::config::{Arch, Area, Config, Content, Matches, PatchDef, Spanned, parse};
+use crate::config::{
+    Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value, parse,
+};
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
 const SIG: &str = r#"signature = "48 89""#;
@@ -92,16 +94,23 @@ fn assert_key_span(src: &str, span: &Range<usize>, key: &str) {
     assert_eq!(src.get(span.clone()), Some(key), "span {span:?}");
 }
 
+fn pattern(signature: &Signature) -> &Spanned<String> {
+    match signature {
+        Signature::Pattern(pattern) => pattern,
+        other => panic!("expected a pattern, got {other:?}"),
+    }
+}
+
 fn signature_of(literal: &str) -> String {
-    one(&with_sig(&format!("signature = {literal}")))
-        .signature
+    pattern(&one(&with_sig(&format!("signature = {literal}"))).signature)
         .value
+        .clone()
 }
 
 fn data_of(literal: &str) -> Vec<u8> {
     match one(&with_data(&format!("data = {literal}"))).content {
-        Content::Data(data) => data,
-        Content::Asm(_) => panic!("expected data"),
+        Content::Data(Value::Inline(data)) => data,
+        other => panic!("expected data, got {other:?}"),
     }
 }
 
@@ -116,13 +125,13 @@ fn parse_reads_a_minimal_patch_with_defaults() {
 
     assert_eq!(patch.name.value, "p");
     assert_key_span(&src, &patch.name.span, "p");
-    assert_eq!(patch.signature.value, "{48 89}");
-    assert_value_span(&src, &patch.signature.span, r#""48 89""#);
+    assert_eq!(pattern(&patch.signature).value, "{48 89}");
+    assert_value_span(&src, &pattern(&patch.signature).span, r#""48 89""#);
     assert_eq!(patch.description, None);
     assert_eq!(patch.arch, None);
-    assert_eq!(patch.area, None);
+    assert!(patch.area.is_empty());
     assert_eq!(patch.offset, 0);
-    assert_eq!(patch.content, Content::Data(vec![0x90]));
+    assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
     assert_eq!(patch.matches, Matches::All);
     assert!(!patch.skip_unmatched);
 }
@@ -133,7 +142,7 @@ fn parse_reads_every_option_of_a_patch() {
 [everything]
 description = "does it all"
 arch = "arm64e"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 1f 20 03 d5 }"
 offset = -4
 data = "c0 03 5f d6"
@@ -147,11 +156,14 @@ skip_unmatched = true
     assert_eq!(patch.arch, Some(Arch::Arm64e));
     assert_eq!(
         patch.area,
-        Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
-    assert_eq!(patch.signature.value, "{ 1f 20 03 d5 }");
+    assert_eq!(pattern(&patch.signature).value, "{ 1f 20 03 d5 }");
     assert_eq!(patch.offset, -4);
-    assert_eq!(patch.content, Content::Data(vec![0xc0, 0x03, 0x5f, 0xd6]));
+    assert_eq!(
+        patch.content,
+        Content::Data(Value::Inline(vec![0xc0, 0x03, 0x5f, 0xd6]))
+    );
     assert_eq!(patch.matches, Matches::Exactly(2));
     assert!(patch.skip_unmatched);
 }
@@ -172,7 +184,10 @@ fn parse_returns_patches_in_file_order() {
     for patch in &config.patches {
         assert_eq!(text(src, &patch.name), patch.name.value);
     }
-    assert_eq!(config.patches[1].content, Content::Data(vec![0x04]));
+    assert_eq!(
+        config.patches[1].content,
+        Content::Data(Value::Inline(vec![0x04]))
+    );
 }
 
 #[test]
@@ -284,8 +299,8 @@ fn parse_reads_a_patch_written_as_an_inline_table() {
 
     assert_eq!(patch.name.value, "p");
     assert_key_span(src, &patch.name.span, "p");
-    assert_eq!(patch.signature.value, "{48 89}");
-    assert_eq!(patch.content, Content::Data(vec![0x90]));
+    assert_eq!(pattern(&patch.signature).value, "{48 89}");
+    assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
     assert_eq!(patch.offset, 2);
 }
 
@@ -431,8 +446,8 @@ fn parse_reports_a_wrong_value_type_for_every_key() {
         ("arch = 1", "arch"),
         ("segment = 1", "segment"),
         ("segment = [1]", "segment"),
-        ("section = 1", "section"),
-        ("section = [1]", "section"),
+        ("segment = true", "segment"),
+        ("segment = { name = \"__TEXT\" }", "segment"),
         ("offset = true", "offset"),
         ("matches = true", "matches"),
         ("matches = \"some\"", "matches"),
@@ -452,33 +467,38 @@ fn parse_reports_a_wrong_value_type_for_every_key() {
 
 #[test]
 fn parse_reports_a_wrong_type_for_a_non_string_signature_and_data() {
+    let expected = "a string or a one-key table";
+
     let src = with_sig("signature = 5");
     let error = single_error(&src);
-    assert!(
-        matches!(
-            error.kind,
-            Kind::WrongType {
-                key: "signature",
-                ..
-            }
-        ),
-        "{error:?}"
+    assert_eq!(
+        error.kind,
+        Kind::WrongType {
+            key: "signature",
+            expected
+        }
     );
     assert_within(&src, &error.span, "signature = 5");
 
     let src = with_data("data = 5");
     let error = single_error(&src);
-    assert!(
-        matches!(error.kind, Kind::WrongType { key: "data", .. }),
-        "{error:?}"
+    assert_eq!(
+        error.kind,
+        Kind::WrongType {
+            key: "data",
+            expected
+        }
     );
     assert_within(&src, &error.span, "data = 5");
 
     let src = with_data("data = [1, 2]");
     let error = single_error(&src);
-    assert!(
-        matches!(error.kind, Kind::WrongType { key: "data", .. }),
-        "{error:?}"
+    assert_eq!(
+        error.kind,
+        Kind::WrongType {
+            key: "data",
+            expected
+        }
     );
 }
 
@@ -502,52 +522,19 @@ fn parse_reports_a_table_value_on_other_keys_as_wrong_type() {
 }
 
 #[test]
-fn parse_reports_a_table_value_on_data_and_signature_as_unsupported() {
-    let src = with_data("data = { hex = \"90\" }");
+fn parse_reports_the_section_key_as_unknown() {
+    let src = with("section = \"__TEXT,__text\"");
     let error = single_error(&src);
-    assert_eq!(error.kind, Kind::TableValueUnsupported);
-    assert_within(&src, &error.span, "data = { hex = \"90\" }");
-
-    let src = with_sig("signature = { hex = \"48 89\" }");
-    let error = single_error(&src);
-    assert_eq!(error.kind, Kind::TableValueUnsupported);
-    assert_within(&src, &error.span, "signature = { hex = \"48 89\" }");
-
-    let src = with_data("data = { u32 = 1 }");
-    assert_eq!(single_error(&src).kind, Kind::TableValueUnsupported);
+    assert_eq!(error.kind, Kind::UnknownKey("section".into()));
+    assert_key_span(&src, &error.span, "section");
 }
 
 #[test]
-fn parse_reports_a_file_reference_in_data_as_unsupported() {
-    let src = with_data("data = \"@patch.bin\"");
+fn parse_reports_the_section_key_as_unknown_next_to_segment() {
+    let src = with("segment = \"__TEXT\"\nsection = [\"__TEXT,__text\"]");
     let error = single_error(&src);
-    assert_eq!(error.kind, Kind::FileValueUnsupported);
-    assert_within(&src, &error.span, "data = \"@patch.bin\"");
-}
-
-#[test]
-fn parse_reports_a_file_reference_in_signature_as_unsupported() {
-    let src = with_sig("signature = \"@rules/check.yar\"");
-    let error = single_error(&src);
-    assert_eq!(error.kind, Kind::FileValueUnsupported);
-    assert_within(&src, &error.span, "signature = \"@rules/check.yar\"");
-
-    let src = with_sig("signature = \"@rules/check.yar::rule\"");
-    assert_eq!(single_error(&src).kind, Kind::FileValueUnsupported);
-}
-
-#[test]
-fn parse_reports_segment_and_section_together_as_a_conflict() {
-    let src = with("segment = \"__TEXT\"\nsection = \"__TEXT,__text\"");
-    let error = single_error(&src);
-    assert_eq!(error.kind, Kind::AreaConflict);
-    assert!(error.span.end <= src.len() && !error.span.is_empty());
-}
-
-#[test]
-fn parse_reports_a_conflict_between_array_forms_of_segment_and_section() {
-    let src = with("segment = [\"__TEXT\", \"__DATA\"]\nsection = [\"__TEXT,__text\"]");
-    assert_eq!(single_error(&src).kind, Kind::AreaConflict);
+    assert_eq!(error.kind, Kind::UnknownKey("section".into()));
+    assert_key_span(&src, &error.span, "section");
 }
 
 #[test]
@@ -588,7 +575,7 @@ fn parse_reports_other_unknown_arch_spellings() {
 #[test]
 fn parse_reads_a_segment_name() {
     let patch = one(&with("segment = \"__TEXT\""));
-    assert_eq!(patch.area, Some(Area::Segments(vec!["__TEXT".into()])));
+    assert_eq!(patch.area, vec![Place::Segment("__TEXT".into())]);
 }
 
 #[test]
@@ -596,54 +583,308 @@ fn parse_reads_an_array_of_segments_in_order() {
     let patch = one(&with("segment = [\"__TEXT\", \"__DATA\", \"__AUTH\"]"));
     assert_eq!(
         patch.area,
-        Some(Area::Segments(vec![
-            "__TEXT".into(),
-            "__DATA".into(),
-            "__AUTH".into()
-        ]))
+        vec![
+            Place::Segment("__TEXT".into()),
+            Place::Segment("__DATA".into()),
+            Place::Segment("__AUTH".into()),
+        ]
     );
 }
 
 #[test]
-fn parse_reads_a_section_name() {
-    let patch = one(&with("section = \"__TEXT,__text\""));
+fn parse_reads_a_section_as_segment_comma_section() {
+    let patch = one(&with("segment = \"__TEXT,__text\""));
     assert_eq!(
         patch.area,
-        Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
 
 #[test]
 fn parse_reads_an_array_of_sections_in_order() {
-    let patch = one(&with("section = [\"__TEXT,__text\", \"__DATA,__const\"]"));
+    let patch = one(&with("segment = [\"__TEXT,__text\", \"__DATA,__const\"]"));
     assert_eq!(
         patch.area,
-        Some(Area::Sections(vec![
-            ("__TEXT".into(), "__text".into()),
-            ("__DATA".into(), "__const".into()),
-        ]))
+        vec![
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Section("__DATA".into(), "__const".into()),
+        ]
     );
 }
 
 #[test]
-fn parse_reports_a_malformed_section_as_wrong_type() {
-    for value in ["__TEXT", "__TEXT,__text,extra", ",__text", "__TEXT,", ","] {
-        let src = with(&format!("section = \"{value}\""));
-        let error = single_error(&src);
-        assert!(
-            matches!(error.kind, Kind::WrongType { key: "section", .. }),
-            "section = {value:?}: {error:?}"
-        );
+fn parse_reads_a_mixed_list_of_segments_and_sections_in_file_order() {
+    let patch = one(&with(
+        "segment = [\"__DATA\", \"__TEXT,__text\", \"__AUTH\", \"__LINKEDIT,__x\"]",
+    ));
+    assert_eq!(
+        patch.area,
+        vec![
+            Place::Segment("__DATA".into()),
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Segment("__AUTH".into()),
+            Place::Section("__LINKEDIT".into(), "__x".into()),
+        ]
+    );
+}
+
+#[test]
+fn parse_accepts_sections_of_one_segment_listed_together() {
+    let patch = one(&with(
+        "segment = [\"__TEXT,__text\", \"__TEXT,__const\", \"__TEXT,__cstring\"]",
+    ));
+    assert_eq!(
+        patch.area,
+        vec![
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Section("__TEXT".into(), "__const".into()),
+            Place::Section("__TEXT".into(), "__cstring".into()),
+        ]
+    );
+}
+
+#[test]
+fn parse_accepts_a_segment_next_to_sections_of_other_segments() {
+    let patch = one(&with("segment = [\"__DATA\", \"__TEXT,__text\"]"));
+    assert_eq!(
+        patch.area,
+        vec![
+            Place::Segment("__DATA".into()),
+            Place::Section("__TEXT".into(), "__text".into()),
+        ]
+    );
+}
+
+#[test]
+fn parse_reads_a_one_entry_array_like_the_bare_string() {
+    for entry in ["__TEXT", "__TEXT,__text"] {
+        let bare = one(&with(&format!("segment = \"{entry}\""))).area;
+        let array = one(&with(&format!("segment = [\"{entry}\"]"))).area;
+        assert_eq!(bare, array, "{entry}");
+    }
+}
+
+const SEGMENT_EXPECTED: &str = "a \"SEGMENT\" or \"SEGMENT,section\" string, or an array of them";
+
+fn segment_wrong_type() -> Kind {
+    Kind::WrongType {
+        key: "segment",
+        expected: SEGMENT_EXPECTED,
     }
 }
 
 #[test]
-fn parse_reports_a_malformed_section_inside_an_array() {
-    let src = with("section = [\"__TEXT,__text\", \"__DATA\"]");
+fn parse_reports_a_malformed_section_as_wrong_type_at_the_value() {
+    for value in ["__TEXT,__text,extra", ",__text", "__TEXT,", ",", "a,b,"] {
+        let line = format!("segment = \"{value}\"");
+        let src = with(&line);
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{line}");
+        assert_within(&src, &error.span, &line);
+    }
+}
+
+#[test]
+fn parse_reports_a_malformed_entry_of_an_array_at_that_entry() {
+    for value in ["__TEXT,", ",__text", "a,b,c"] {
+        let literal = format!("\"{value}\"");
+        let src = with(&format!("segment = [\"__DATA\", {literal}, \"__AUTH\"]"));
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{value}");
+        assert_within(&src, &error.span, &literal);
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_segment_array_as_wrong_type_at_the_value() {
+    let src = with("segment = []");
     let error = single_error(&src);
+    assert_eq!(error.kind, segment_wrong_type());
+    assert_within(&src, &error.span, "segment = []");
+}
+
+#[test]
+fn parse_reports_a_non_string_entry_of_a_segment_array_as_wrong_type() {
+    for entry in ["1", "true", "[\"__TEXT\"]", "{ a = 1 }"] {
+        let src = with(&format!("segment = [\"__TEXT\", {entry}]"));
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{entry}");
+    }
+}
+
+fn nth_range(src: &str, fragment: &str, nth: usize) -> Range<usize> {
+    let start = src
+        .match_indices(fragment)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{fragment:?} #{nth} not in {src:?}"))
+        .0;
+    start..start + fragment.len()
+}
+
+fn assert_at_entry(src: &str, error: &ConfigError, literal: &str, nth: usize) {
+    let outer = nth_range(src, literal, nth);
     assert!(
-        matches!(error.kind, Kind::WrongType { key: "section", .. }),
-        "{error:?}"
+        !error.span.is_empty() && outer.start <= error.span.start && error.span.end <= outer.end,
+        "span {:?} ({:?}) is not entry #{nth} {literal:?} at {outer:?}",
+        error.span,
+        src.get(error.span.clone())
+    );
+}
+
+#[test]
+fn parse_reports_a_repeated_segment_at_the_later_entry() {
+    let src = with("segment = [\"__TEXT\", \"__DATA\", \"__TEXT\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__TEXT".into()));
+    assert_at_entry(&src, &error, "\"__TEXT\"", 1);
+}
+
+#[test]
+fn parse_reports_a_repeated_section_at_the_later_entry() {
+    let src = with("segment = [\"__TEXT,__text\", \"__TEXT,__const\", \"__TEXT,__text\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__TEXT,__text".into()));
+    assert_at_entry(&src, &error, "\"__TEXT,__text\"", 1);
+}
+
+#[test]
+fn parse_reports_adjacent_repeated_entries() {
+    let src = with("segment = [\"__DATA\", \"__DATA\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__DATA".into()));
+    assert_at_entry(&src, &error, "\"__DATA\"", 1);
+}
+
+#[test]
+fn parse_reports_a_section_after_its_own_segment_as_an_overlap() {
+    let src = with("segment = [\"__TEXT\", \"__TEXT,__text\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__TEXT".into(),
+            section: "__text".into()
+        }
+    );
+    assert_at_entry(&src, &error, "\"__TEXT,__text\"", 0);
+}
+
+#[test]
+fn parse_reports_a_segment_after_one_of_its_sections_as_an_overlap() {
+    let src = with("segment = [\"__TEXT,__text\", \"__TEXT\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__TEXT".into(),
+            section: "__text".into()
+        }
+    );
+    assert_at_entry(&src, &error, "\"__TEXT\"", 0);
+}
+
+#[test]
+fn parse_reports_an_overlap_across_unrelated_entries() {
+    let src = with("segment = [\"__DATA,__const\", \"__AUTH\", \"__DATA\", \"__LINKEDIT\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__DATA".into(),
+            section: "__const".into()
+        }
+    );
+    assert_at_entry(&src, &error, "\"__DATA\"", 0);
+}
+
+#[test]
+fn parse_returns_only_the_first_error_of_the_segment_key() {
+    let src = with("segment = [\"__TEXT\", \"__TEXT\", \"__TEXT,__text\", \"__TEXT\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__TEXT".into()));
+    assert_at_entry(&src, &error, "\"__TEXT\"", 1);
+}
+
+#[test]
+fn parse_reports_a_malformed_entry_before_a_later_duplicate() {
+    let src = with("segment = [\"__TEXT,\", \"__DATA\", \"__DATA\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, segment_wrong_type());
+}
+
+#[test]
+fn parse_reports_an_empty_name_as_wrong_type() {
+    for value in ["", ",", ",x", "x,"] {
+        let line = format!("segment = \"{value}\"");
+        let src = with(&line);
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{line}");
+        assert_within(&src, &error.span, &line);
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_name_inside_an_array_at_that_entry() {
+    for value in ["", ",", ",x", "x,"] {
+        let literal = format!("\"{value}\"");
+        let src = with(&format!("segment = [\"__DATA\", {literal}]"));
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{value:?}");
+        assert_at_entry(&src, &error, &literal, 0);
+    }
+}
+
+#[test]
+fn parse_reports_a_duplicate_before_a_later_malformed_entry() {
+    let src = with("segment = [\"__DATA\", \"__DATA\", \"__TEXT,\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__DATA".into()));
+    assert_at_entry(&src, &error, "\"__DATA\"", 1);
+}
+
+#[test]
+fn parse_reports_an_overlap_before_a_later_malformed_entry() {
+    let src = with("segment = [\"__DATA\", \"__DATA,__const\", \",\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__DATA".into(),
+            section: "__const".into()
+        }
+    );
+}
+
+#[test]
+fn parse_reports_an_area_error_next_to_the_errors_of_other_keys() {
+    let src = with("segment = [\"__TEXT\", \"__TEXT,__text\"]\nbogus = 1");
+    let errors = errs(&src);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::AreaOverlap { .. }))
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == Kind::UnknownKey("bogus".into()))
+    );
+}
+
+#[test]
+fn parse_does_not_mix_entries_of_different_patches() {
+    let src = "\
+[a]\nsignature = \"01\"\ndata = \"02\"\nsegment = \"__TEXT\"\n\
+[b]\nsignature = \"03\"\ndata = \"04\"\nsegment = \"__TEXT,__text\"\n";
+    let config = ok(src);
+    assert_eq!(
+        config.patches[0].area,
+        vec![Place::Segment("__TEXT".into())]
+    );
+    assert_eq!(
+        config.patches[1].area,
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
 
@@ -693,7 +934,7 @@ fn parse_spans_the_signature_value() {
     for literal in cases {
         let src = with_sig(&format!("signature = {literal}"));
         let patch = one(&src);
-        assert_value_span(&src, &patch.signature.span, literal);
+        assert_value_span(&src, &pattern(&patch.signature).span, literal);
     }
 }
 
@@ -801,7 +1042,7 @@ fn parse_reports_empty_data() {
     for value in ["", " ", "   \t "] {
         let src = with_data(&format!("data = \"{value}\""));
         let error = single_error(&src);
-        assert_eq!(error.kind, Kind::EmptyData, "data = {value:?}");
+        assert_eq!(error.kind, Kind::Empty("data"), "data = {value:?}");
         assert_within(&src, &error.span, &format!("data = \"{value}\""));
     }
 }
@@ -907,7 +1148,7 @@ bogus = 1
     let errors = errs(src);
 
     assert_eq!(errors.len(), 4, "{errors:?}");
-    assert!(errors.iter().any(|e| e.kind == Kind::EmptyData));
+    assert!(errors.iter().any(|e| e.kind == Kind::Empty("data")));
     assert!(errors.iter().any(|e| e.kind == Kind::ZeroMatches));
     assert!(
         errors
@@ -925,7 +1166,7 @@ bogus = 1
 fn parse_reports_an_empty_data_next_to_a_missing_signature() {
     let errors = errs(&doc(&["data = \"\""]));
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors.iter().any(|e| e.kind == Kind::EmptyData));
+    assert!(errors.iter().any(|e| e.kind == Kind::Empty("data")));
     assert!(
         errors
             .iter()
@@ -1047,8 +1288,8 @@ fn with_asm(line: &str) -> String {
 fn asm_of(literal: &str) -> Spanned<String> {
     let src = with_asm(&format!("asm = {literal}"));
     match one(&src).content {
-        Content::Asm(asm) => asm,
-        Content::Data(data) => panic!("expected asm, got data {data:?}"),
+        Content::Asm(Value::Inline(asm)) => asm,
+        other => panic!("expected asm, got {other:?}"),
     }
 }
 
@@ -1062,7 +1303,7 @@ fn parse_reads_an_asm_patch() {
     let patch = one(&src);
 
     assert_eq!(patch.arch, Some(Arch::Arm64));
-    let Content::Asm(asm) = patch.content else {
+    let Content::Asm(Value::Inline(asm)) = patch.content else {
         panic!("expected asm");
     };
     assert_eq!(asm.value, "mov x0, #1");
@@ -1079,7 +1320,7 @@ fn parse_spans_the_asm_value_with_its_delimiters() {
     ];
     for literal in cases {
         let src = with_asm(&format!("asm = {literal}"));
-        let Content::Asm(asm) = one(&src).content else {
+        let Content::Asm(Value::Inline(asm)) = one(&src).content else {
             panic!("expected asm for {literal:?}");
         };
         assert_exact_value_span(&src, &asm.span, literal);
@@ -1154,7 +1395,7 @@ fn parse_accepts_asm_next_to_the_other_options() {
 [p]
 description = "returns one"
 arch = "x86_64"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 48 89 }"
 offset = 4
 asm = "mov eax, 1"
@@ -1169,17 +1410,17 @@ skip_unmatched = true
     assert!(patch.skip_unmatched);
     assert_eq!(
         patch.content,
-        Content::Asm(Spanned {
+        Content::Asm(Value::Inline(Spanned {
             value: "mov eax, 1".into(),
             span: range_of(src, "\"mov eax, 1\""),
-        })
+        }))
     );
 }
 
 #[test]
 fn parse_reads_an_asm_patch_written_as_an_inline_table() {
     let src = "p = { signature = \"48\", arch = \"arm64\", asm = \"ret\" }\n";
-    let Content::Asm(asm) = one(src).content else {
+    let Content::Asm(Value::Inline(asm)) = one(src).content else {
         panic!("expected asm");
     };
 
@@ -1205,27 +1446,15 @@ data = \"06\"
 ";
     let config = ok(src);
 
-    assert_eq!(config.patches[0].content, Content::Data(vec![0x02]));
+    assert_eq!(
+        config.patches[0].content,
+        Content::Data(Value::Inline(vec![0x02]))
+    );
     assert!(matches!(config.patches[1].content, Content::Asm(_)));
-    assert_eq!(config.patches[2].content, Content::Data(vec![0x06]));
-}
-
-#[test]
-fn parse_reports_a_file_reference_in_asm_as_unsupported() {
-    for value in ["@patch.s", "@"] {
-        let src = with_asm(&format!("asm = \"{value}\""));
-        let error = single_error(&src);
-        assert_eq!(error.kind, Kind::FileValueUnsupported, "asm = {value:?}");
-        assert_within(&src, &error.span, &format!("asm = \"{value}\""));
-    }
-}
-
-#[test]
-fn parse_reports_a_table_value_on_asm_as_unsupported() {
-    let src = with_asm("asm = { text = \"nop\" }");
-    let error = single_error(&src);
-    assert_eq!(error.kind, Kind::TableValueUnsupported);
-    assert_within(&src, &error.span, "asm = { text = \"nop\" }");
+    assert_eq!(
+        config.patches[2].content,
+        Content::Data(Value::Inline(vec![0x06]))
+    );
 }
 
 #[test]
@@ -1237,7 +1466,7 @@ fn parse_reports_a_non_string_asm_as_wrong_type() {
             error.kind,
             Kind::WrongType {
                 key: "asm",
-                expected: "a string"
+                expected: "a string or a one-key table"
             },
             "asm = {literal}"
         );
@@ -1420,4 +1649,1268 @@ fn parse_reports_a_bad_data_next_to_the_content_conflict() {
             .iter()
             .any(|e| matches!(e.kind, Kind::BadHex { key: "data", .. }))
     );
+}
+
+fn with_settings(lines: &[&str]) -> String {
+    format!("{}\n\n{}", lines.join("\n"), doc(&[SIG, DATA]))
+}
+
+fn settings_of(lines: &[&str]) -> Settings {
+    ok(&with_settings(lines)).settings
+}
+
+fn path_of(value: &str) -> PathBuf {
+    PathBuf::from(value)
+}
+
+fn assert_contains(src: &str, span: &Range<usize>, fragment: &str) {
+    let inner = range_of(src, fragment);
+    assert!(
+        span.start <= inner.start && inner.end <= span.end && span.end <= src.len(),
+        "span {span:?} ({:?}) does not cover {fragment:?} at {inner:?}",
+        src.get(span.clone())
+    );
+}
+
+fn hex_digits(pattern: &str) -> String {
+    let inner = pattern
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("{pattern:?} is not a braced hex pattern"));
+    inner
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn signature_value(literal: &str) -> Signature {
+    one(&with_sig(&format!("signature = {literal}"))).signature
+}
+
+fn data_value(literal: &str) -> Value<Vec<u8>> {
+    match one(&with_data(&format!("data = {literal}"))).content {
+        Content::Data(value) => value,
+        other => panic!("expected data, got {other:?}"),
+    }
+}
+
+fn asm_value(literal: &str) -> Value<Spanned<String>> {
+    match one(&with_asm(&format!("asm = {literal}"))).content {
+        Content::Asm(value) => value,
+        other => panic!("expected asm, got {other:?}"),
+    }
+}
+
+fn signature_file(signature: Signature) -> (Spanned<PathBuf>, Option<String>) {
+    match signature {
+        Signature::File { path, rule } => (path, rule),
+        other => panic!("expected a file signature, got {other:?}"),
+    }
+}
+
+/// The value a table literal such as `{ file = "x" }` wraps; a bare literal is its own value.
+fn inner_of(literal: &str) -> &str {
+    match literal.strip_prefix("{ ") {
+        Some(table) => {
+            let (_, value) = table.split_once(" = ").expect("a key and a value");
+            value.strip_suffix(" }").expect("a closed table")
+        }
+        None => literal,
+    }
+}
+
+fn data_error(literal: &str) -> (String, ConfigError) {
+    let src = with_data(&format!("data = {literal}"));
+    let error = single_error(&src);
+    (src, error)
+}
+
+fn signature_error(literal: &str) -> (String, ConfigError) {
+    let src = with_sig(&format!("signature = {literal}"));
+    let error = single_error(&src);
+    (src, error)
+}
+
+fn asm_error(literal: &str) -> (String, ConfigError) {
+    let src = with_asm(&format!("asm = {literal}"));
+    let error = single_error(&src);
+    (src, error)
+}
+
+#[test]
+fn parse_leaves_the_settings_at_their_default_when_absent() {
+    assert_eq!(ok("").settings, Settings::default());
+    assert_eq!(ok(&doc(&[SIG, DATA])).settings, Settings::default());
+    assert_eq!(Settings::default().rules, None);
+    assert_eq!(Settings::default().data, None);
+}
+
+#[test]
+fn parse_reads_the_rules_and_data_settings() {
+    let src = with_settings(&["rules = \"rules\"", "data = \"payloads\""]);
+    let config = ok(&src);
+
+    let rules = config.settings.rules.expect("rules setting");
+    assert_eq!(rules.value, path_of("rules"));
+    assert_value_span(&src, &rules.span, "\"rules\"");
+    let data = config.settings.data.expect("data setting");
+    assert_eq!(data.value, path_of("payloads"));
+    assert_value_span(&src, &data.span, "\"payloads\"");
+    assert_eq!(config.patches.len(), 1);
+}
+
+#[test]
+fn parse_reads_each_setting_on_its_own() {
+    let settings = settings_of(&["rules = \"r\""]);
+    assert_eq!(settings.rules.map(|s| s.value), Some(path_of("r")));
+    assert_eq!(settings.data, None);
+
+    let settings = settings_of(&["data = \"d\""]);
+    assert_eq!(settings.rules, None);
+    assert_eq!(settings.data.map(|s| s.value), Some(path_of("d")));
+}
+
+#[test]
+fn parse_keeps_setting_paths_as_written() {
+    let cases = [
+        "rules",
+        "./rules",
+        "../shared/rules",
+        "/abs/rules",
+        "sub/dir/",
+        "a b",
+        ".",
+    ];
+    for value in cases {
+        let settings = settings_of(&[&format!("rules = \"{value}\"")]);
+        assert_eq!(
+            settings.rules.map(|s| s.value),
+            Some(path_of(value)),
+            "rules = {value:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_reads_settings_in_any_order_and_after_comments() {
+    let src = with_settings(&["# where things live", "data = \"d\"", "", "rules = \"r\""]);
+    let settings = ok(&src).settings;
+
+    assert_eq!(settings.rules.map(|s| s.value), Some(path_of("r")));
+    assert_eq!(settings.data.map(|s| s.value), Some(path_of("d")));
+}
+
+#[test]
+fn parse_reads_settings_next_to_patches_in_file_order() {
+    let src = "rules = \"r\"\n\n[a]\nsignature = \"01\"\ndata = \"02\"\n\n[b]\nsignature = \"03\"\ndata = \"04\"\n";
+    let config = ok(src);
+
+    let names: Vec<_> = config
+        .patches
+        .iter()
+        .map(|p| p.name.value.as_str())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(config.settings.rules.map(|s| s.value), Some(path_of("r")));
+}
+
+#[test]
+fn parse_reads_a_document_of_settings_only() {
+    let config = ok("rules = \"r\"\ndata = \"d\"\n");
+
+    assert!(config.patches.is_empty());
+    assert!(config.settings.rules.is_some() && config.settings.data.is_some());
+}
+
+#[test]
+fn parse_reports_a_setting_that_is_not_a_string_as_wrong_type() {
+    let literals = ["5", "true", "1.5", "[\"a\"]", "[]"];
+    for key in ["rules", "data"] {
+        for literal in literals {
+            let line = format!("{key} = {literal}");
+            let src = with_settings(&[&line]);
+            let error = single_error(&src);
+            assert_eq!(
+                error.kind,
+                Kind::WrongType {
+                    key: if key == "rules" { "rules" } else { "data" },
+                    expected: "a path string"
+                },
+                "{line}"
+            );
+            assert_within(&src, &error.span, &line);
+        }
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_setting_path() {
+    for key in ["rules", "data"] {
+        let line = format!("{key} = \"\"");
+        let src = with_settings(&[&line]);
+        let error = single_error(&src);
+        let expected = if key == "rules" {
+            Kind::EmptyPath("rules")
+        } else {
+            Kind::EmptyPath("data")
+        };
+        assert_eq!(error.kind, expected, "{line}");
+        assert_exact_value_span(&src, &error.span, "\"\"");
+    }
+}
+
+#[test]
+fn parse_reports_every_bad_setting_together() {
+    let src = with_settings(&["rules = 5", "data = \"\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::WrongType { key: "rules", .. }))
+    );
+    assert!(errors.iter().any(|e| e.kind == Kind::EmptyPath("data")));
+}
+
+#[test]
+fn parse_reports_a_bad_setting_next_to_a_bad_patch() {
+    let src = "rules = 5\n\n[p]\nsignature = \"48\"\n";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::WrongType { key: "rules", .. }))
+    );
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
+}
+
+#[test]
+fn parse_reports_an_include_setting_as_unsupported_at_its_key() {
+    for literal in ["\"more.toml\"", "[\"a.toml\", \"b.toml\"]", "5", "[]"] {
+        let line = format!("include = {literal}");
+        let src = with_settings(&[&line]);
+        let error = single_error(&src);
+        assert_eq!(error.kind, Kind::IncludeUnsupported, "{line}");
+        assert_key_span(&src, &error.span, "include");
+    }
+}
+
+#[test]
+fn parse_still_reports_other_top_level_keys_as_not_a_table() {
+    let src = with_settings(&["rules = \"r\"", "include_dir = \"x\"", "extra = 1"]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for name in ["include_dir", "extra"] {
+        let error = errors
+            .iter()
+            .find(|e| e.kind == Kind::NotATable(name.into()))
+            .unwrap_or_else(|| panic!("no NotATable({name}) in {errors:?}"));
+        assert_key_span(&src, &error.span, name);
+    }
+}
+
+#[test]
+fn parse_reports_a_table_named_like_a_setting_as_reserved() {
+    for name in ["rules", "data", "include"] {
+        let src = format!("[{name}]\nsignature = \"48\"\ndata = \"90\"\n");
+        let error = single_error(&src);
+        assert_eq!(error.kind, Kind::ReservedName(name.into()), "[{name}]");
+        assert_eq!(error.span, table_key(&src, name), "[{name}]");
+    }
+}
+
+#[test]
+fn parse_does_not_read_a_reserved_table_as_a_patch() {
+    let src = "[rules]\nbogus = 1\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ReservedName("rules".into()));
+}
+
+#[test]
+fn parse_reports_an_inline_table_named_like_a_setting_as_reserved() {
+    for name in ["rules", "data", "include"] {
+        let src = format!("{name} = {{ signature = \"48\", data = \"90\" }}\n");
+        let error = single_error(&src);
+        assert_eq!(error.kind, Kind::ReservedName(name.into()), "{name}");
+        assert_key_span(&src, &error.span, name);
+    }
+}
+
+#[test]
+fn parse_reports_a_reserved_table_next_to_a_valid_patch() {
+    let src = "[good]\nsignature = \"48\"\ndata = \"90\"\n\n[include]\nsignature = \"49\"\ndata = \"91\"\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ReservedName("include".into()));
+}
+
+#[test]
+fn parse_reads_a_setting_key_after_a_header_as_an_unknown_patch_key() {
+    let src = format!("{}\nrules = \"x\"\n", doc(&[SIG, DATA]));
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::UnknownKey("rules".into()));
+    assert_key_span(&src, &error.span, "rules");
+}
+
+#[test]
+fn parse_reads_a_string_signature_file_reference() {
+    let src = with_sig("signature = \"@rules/check.yar\"");
+    let (path, rule) = signature_file(one(&src).signature);
+
+    assert_eq!(path.value, path_of("rules/check.yar"));
+    assert_eq!(rule, None);
+    assert_value_span(&src, &path.span, "\"@rules/check.yar\"");
+}
+
+#[test]
+fn parse_splits_a_signature_file_reference_at_the_rule_name() {
+    let src = with_sig("signature = \"@rules/check.yar::licence\"");
+    let (path, rule) = signature_file(one(&src).signature);
+
+    assert_eq!(path.value, path_of("rules/check.yar"));
+    assert_eq!(rule.as_deref(), Some("licence"));
+    assert_value_span(&src, &path.span, "\"@rules/check.yar::licence\"");
+}
+
+#[test]
+fn parse_splits_a_signature_file_reference_at_the_last_double_colon() {
+    let (path, rule) = signature_file(signature_value("\"@a::b::c\""));
+
+    assert_eq!(path.value, path_of("a::b"));
+    assert_eq!(rule.as_deref(), Some("c"));
+}
+
+#[test]
+fn parse_keeps_a_single_colon_in_a_signature_file_path() {
+    let (path, rule) = signature_file(signature_value("\"@dir:one/check.yar\""));
+
+    assert_eq!(path.value, path_of("dir:one/check.yar"));
+    assert_eq!(rule, None);
+}
+
+#[test]
+fn parse_reads_a_signature_file_table() {
+    let src = with_sig("signature = { file = \"check.yar\" }");
+    let (path, rule) = signature_file(one(&src).signature);
+
+    assert_eq!(path.value, path_of("check.yar"));
+    assert_eq!(rule, None);
+    assert_contains(&src, &path.span, "\"check.yar\"");
+    assert_within(&src, &path.span, "signature = { file = \"check.yar\" }");
+}
+
+#[test]
+fn parse_splits_a_signature_file_table_at_the_rule_name() {
+    let (path, rule) = signature_file(signature_value("{ file = \"check.yar::licence\" }"));
+
+    assert_eq!(path.value, path_of("check.yar"));
+    assert_eq!(rule.as_deref(), Some("licence"));
+}
+
+#[test]
+fn parse_reads_the_same_file_from_the_string_and_the_table_form() {
+    let (string_path, string_rule) = signature_file(signature_value("\"@v.yar::r\""));
+    let (table_path, table_rule) = signature_file(signature_value("{ file = \"v.yar::r\" }"));
+
+    assert_eq!(string_path.value, table_path.value);
+    assert_eq!(string_rule, table_rule);
+}
+
+#[test]
+fn parse_reports_an_empty_signature_file_path() {
+    for literal in [
+        "\"@\"",
+        "\"@::rule\"",
+        "\"@::\"",
+        "{ file = \"\" }",
+        "{ file = \"::rule\" }",
+        "{ file = \"::\" }",
+    ] {
+        let (src, error) = signature_error(literal);
+        assert_eq!(error.kind, Kind::EmptyPath("signature"), "{literal}");
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_rule_name_in_a_signature_file() {
+    for literal in ["\"@check.yar::\"", "{ file = \"check.yar::\" }"] {
+        let (src, error) = signature_error(literal);
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "signature",
+                expected: "\"@file.yar::rule\" with a rule name"
+            },
+            "{literal}"
+        );
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
+    }
+}
+
+#[test]
+fn parse_reads_a_signature_rule_table() {
+    let rule = "rule r { strings: $a = { 48 89 } condition: $a }";
+    let src = with_sig(&format!("signature = {{ rule = '{rule}' }}"));
+    let Signature::Rule(found) = one(&src).signature else {
+        panic!("expected a rule");
+    };
+
+    assert_eq!(found.value, rule);
+    assert_exact_value_span(&src, &found.span, &format!("'{rule}'"));
+}
+
+#[test]
+fn parse_spans_a_signature_rule_with_its_delimiters() {
+    let cases = [
+        (
+            "\"rule r { condition: true }\"",
+            "rule r { condition: true }",
+        ),
+        ("'rule r { condition: true }'", "rule r { condition: true }"),
+        (
+            "'''\nrule r\n{\n    condition: true\n}\n'''",
+            "rule r\n{\n    condition: true\n}\n",
+        ),
+        (
+            "\"\"\"\nrule r\n{\n    condition: true\n}\n\"\"\"",
+            "rule r\n{\n    condition: true\n}\n",
+        ),
+    ];
+    for (literal, expected) in cases {
+        let src = with_sig(&format!("signature = {{ rule = {literal} }}"));
+        let Signature::Rule(found) = one(&src).signature else {
+            panic!("expected a rule for {literal:?}");
+        };
+        assert_eq!(found.value, expected, "{literal:?}");
+        assert_exact_value_span(&src, &found.span, literal);
+    }
+}
+
+#[test]
+fn parse_does_not_validate_the_text_of_a_signature_rule() {
+    let Signature::Rule(found) = signature_value("{ rule = \"not a rule at all\" }") else {
+        panic!("expected a rule");
+    };
+
+    assert_eq!(found.value, "not a rule at all");
+}
+
+#[test]
+fn parse_builds_a_hex_pattern_from_a_hex_table() {
+    let src = with_sig("signature = { hex = \"48 89 e5\" }");
+    let patch = one(&src);
+
+    assert_eq!(pattern(&patch.signature).value, "{48 89 e5}");
+    assert_exact_value_span(
+        &src,
+        &pattern(&patch.signature).span,
+        "{ hex = \"48 89 e5\" }",
+    );
+}
+
+#[test]
+fn parse_treats_a_hex_table_like_the_bare_string() {
+    for hex in [
+        "4889e5",
+        "48 ?? e5",
+        "48 [2-4] e5",
+        "{48 89 e5}",
+        "{ 48 ?? (e5 | e6) }",
+    ] {
+        let table = signature_of(&format!("{{ hex = \"{hex}\" }}"));
+        let bare = signature_of(&format!("\"{hex}\""));
+        assert_eq!(table, bare, "hex = {hex:?}");
+    }
+}
+
+#[test]
+fn parse_builds_a_hex_pattern_from_a_text_table() {
+    assert_eq!(signature_of("{ text = \"ab\" }"), "{ 61 62 }");
+    assert_eq!(signature_of("{ text = \"AB\" }"), "{ 41 42 }");
+    assert_eq!(signature_of("{ text = \"01\" }"), "{ 30 31 }");
+}
+
+#[test]
+fn parse_does_not_quote_or_escape_a_text_signature() {
+    assert_eq!(signature_of("{ text = 'a\"b' }"), "{ 61 22 62 }");
+    assert_eq!(signature_of("{ text = 'a/b' }"), "{ 61 2f 62 }");
+    assert_eq!(
+        hex_digits(&signature_of("{ text = 'a\\b' }")),
+        "615c62".to_owned()
+    );
+    assert_eq!(signature_of("{ text = \"a b\" }"), "{ 61 20 62 }");
+}
+
+#[test]
+fn parse_encodes_a_text_signature_as_utf8() {
+    assert_eq!(hex_digits(&signature_of("{ text = \"è\" }")), "c3a8");
+    assert_eq!(hex_digits(&signature_of("{ text = \"☕\" }")), "e29895");
+}
+
+#[test]
+fn parse_builds_a_regex_pattern_from_a_regex_table() {
+    let src = with_sig("signature = { regex = 'ab+c' }");
+    let patch = one(&src);
+
+    assert_eq!(pattern(&patch.signature).value, "/ab+c/");
+    assert_exact_value_span(&src, &pattern(&patch.signature).span, "{ regex = 'ab+c' }");
+}
+
+#[test]
+fn parse_escapes_the_slashes_of_a_regex_table() {
+    let cases = [
+        ("'a/b'", "/a\\/b/"),
+        ("'/a/'", "/\\/a\\//"),
+        ("'a//b'", "/a\\/\\/b/"),
+        ("'a/b/c'", "/a\\/b\\/c/"),
+    ];
+    for (literal, expected) in cases {
+        assert_eq!(
+            signature_of(&format!("{{ regex = {literal} }}")),
+            expected,
+            "regex = {literal}"
+        );
+    }
+}
+
+#[test]
+fn parse_keeps_an_already_escaped_slash_of_a_regex_table() {
+    assert_eq!(signature_of("{ regex = 'a\\/b' }"), "/a\\/b/");
+    assert_eq!(signature_of("{ regex = 'a\\/b/c' }"), "/a\\/b\\/c/");
+}
+
+#[test]
+fn parse_leaves_other_regex_syntax_alone() {
+    assert_eq!(
+        signature_of("{ regex = '[0-9]\\.[0-9]+ \\(c\\) Acme' }"),
+        "/[0-9]\\.[0-9]+ \\(c\\) Acme/"
+    );
+    assert_eq!(signature_of("{ regex = 'a\\x00b' }"), "/a\\x00b/");
+}
+
+#[test]
+fn parse_builds_a_little_endian_pattern_from_a_u32_table() {
+    let cases = [
+        ("0", "00000000"),
+        ("1", "01000000"),
+        ("0xac3e0002", "02003eac"),
+        ("0x12345678", "78563412"),
+        ("4294967295", "ffffffff"),
+        ("\"0x12345678\"", "78563412"),
+        ("\"0x1234_5678\"", "78563412"),
+        ("\"0xAC3E0002\"", "02003eac"),
+        ("\"0xffff_ffff\"", "ffffffff"),
+    ];
+    for (literal, expected) in cases {
+        let signature = signature_of(&format!("{{ u32 = {literal} }}"));
+        assert_eq!(hex_digits(&signature), expected, "u32 = {literal}");
+    }
+}
+
+#[test]
+fn parse_builds_a_little_endian_pattern_from_a_u64_table() {
+    let cases = [
+        ("0", "0000000000000000"),
+        ("1", "0100000000000000"),
+        ("0x0102030405060708", "0807060504030201"),
+        ("0x0000_0001_0400_0000", "0000000401000000"),
+        ("9223372036854775807", "ffffffffffffff7f"),
+        ("\"0x8000000000000000\"", "0000000000000080"),
+        ("\"0xffff_ffff_ffff_ffff\"", "ffffffffffffffff"),
+    ];
+    for (literal, expected) in cases {
+        let signature = signature_of(&format!("{{ u64 = {literal} }}"));
+        assert_eq!(hex_digits(&signature), expected, "u64 = {literal}");
+    }
+}
+
+#[test]
+fn parse_spans_a_table_signature_pattern_as_the_whole_value() {
+    for literal in [
+        "{ hex = \"48 89\" }",
+        "{ text = \"ab\" }",
+        "{ regex = 'ab+' }",
+        "{ u32 = 1 }",
+        "{ u64 = 1 }",
+    ] {
+        let src = with_sig(&format!("signature = {literal}"));
+        let patch = one(&src);
+        assert_exact_value_span(&src, &pattern(&patch.signature).span, literal);
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_signature_value() {
+    for literal in [
+        "{ hex = \"\" }",
+        "{ text = \"\" }",
+        "{ regex = \"\" }",
+        "{ rule = \"\" }",
+        "{ hex = \"  \" }",
+        "{ hex = \"\\t\\n\" }",
+        "{ rule = \"   \" }",
+        "{ rule = \"\\n\" }",
+    ] {
+        let (src, error) = signature_error(literal);
+        assert_eq!(error.kind, Kind::Empty("signature"), "{literal}");
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
+    }
+}
+
+#[test]
+fn parse_reports_a_signature_table_that_is_not_one_key() {
+    for literal in [
+        "{}",
+        "{ hex = \"48\", text = \"a\" }",
+        "{ text = \"a\", bogus = 1 }",
+        "{ file = \"a.yar\", rule = \"r\" }",
+    ] {
+        let (src, error) = signature_error(literal);
+        assert_eq!(error.kind, Kind::OneKeyTable("signature"), "{literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_reports_an_unknown_signature_table_kind() {
+    for kind in ["bogus", "asm", "string", "u16", "address", "HEX"] {
+        let (src, error) = signature_error(&format!("{{ {kind} = \"x\" }}"));
+        assert_eq!(
+            error.kind,
+            Kind::UnknownValueKind {
+                key: "signature",
+                kind: kind.into(),
+                expected: "`hex`, `text`, `regex`, `u32`, `u64`, `rule` or `file`"
+            },
+            "{kind}"
+        );
+        assert_key_span(&src, &error.span, kind);
+    }
+}
+
+#[test]
+fn parse_reports_a_non_string_signature_table_value_at_the_inner_value() {
+    for kind in ["hex", "text", "regex", "rule", "file"] {
+        let (src, error) = signature_error(&format!("{{ {kind} = 7 }}"));
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "signature",
+                expected: "a string"
+            },
+            "{kind}"
+        );
+        assert_exact_value_span(&src, &error.span, "7");
+    }
+}
+
+#[test]
+fn parse_reports_a_bad_unsigned_integer_in_a_signature_table() {
+    let cases = [
+        ("u32", "-1"),
+        ("u32", "4294967296"),
+        ("u32", "\"0x1_0000_0000\""),
+        ("u32", "\"12\""),
+        ("u32", "\"0x\""),
+        ("u32", "\"0xzz\""),
+        ("u32", "\"\""),
+        ("u32", "1.5"),
+        ("u32", "true"),
+        ("u32", "[1]"),
+        ("u64", "-1"),
+        ("u64", "\"0x1_0000_0000_0000_0000\""),
+        ("u64", "\"18446744073709551615\""),
+        ("u64", "\"0x\""),
+        ("u64", "1.5"),
+        ("u64", "false"),
+    ];
+    for (kind, literal) in cases {
+        let (src, error) = signature_error(&format!("{{ {kind} = {literal} }}"));
+        let expected = if kind == "u32" {
+            Kind::Uint {
+                kind: "u32",
+                max: 0xffff_ffff,
+            }
+        } else {
+            Kind::Uint {
+                kind: "u64",
+                max: u64::MAX,
+            }
+        };
+        assert_eq!(error.kind, expected, "{kind} = {literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_keeps_a_string_signature_starting_with_a_quote_or_slash_verbatim() {
+    assert_eq!(signature_of("'\"@not a file\"'"), "\"@not a file\"");
+    assert_eq!(signature_of("\"/a@b/\""), "/a@b/");
+}
+
+#[test]
+fn parse_reads_a_data_file_reference() {
+    let src = with_data("data = \"@patch.bin\"");
+    let Content::Data(Value::File(path)) = one(&src).content else {
+        panic!("expected a data file");
+    };
+
+    assert_eq!(path.value, path_of("patch.bin"));
+    assert_value_span(&src, &path.span, "\"@patch.bin\"");
+}
+
+#[test]
+fn parse_keeps_a_data_file_path_as_written() {
+    for path in [
+        "sub/dir/patch.bin",
+        "../up.bin",
+        "/abs/p.bin",
+        "a b.bin",
+        "@x",
+    ] {
+        let Value::File(found) = data_value(&format!("\"@{path}\"")) else {
+            panic!("expected a data file for {path:?}");
+        };
+        assert_eq!(found.value, path_of(path), "@{path}");
+    }
+}
+
+#[test]
+fn parse_reads_a_data_file_table() {
+    let src = with_data("data = { file = \"patch.bin\" }");
+    let Content::Data(Value::File(path)) = one(&src).content else {
+        panic!("expected a data file");
+    };
+
+    assert_eq!(path.value, path_of("patch.bin"));
+    assert_contains(&src, &path.span, "\"patch.bin\"");
+    assert_within(&src, &path.span, "data = { file = \"patch.bin\" }");
+}
+
+#[test]
+fn parse_reads_the_same_data_file_from_the_string_and_the_table_form() {
+    let Value::File(from_string) = data_value("\"@p.bin\"") else {
+        panic!("expected a file");
+    };
+    let Value::File(from_table) = data_value("{ file = \"p.bin\" }") else {
+        panic!("expected a file");
+    };
+
+    assert_eq!(from_string.value, from_table.value);
+}
+
+#[test]
+fn parse_reports_an_empty_data_file_path() {
+    for literal in ["\"@\"", "{ file = \"\" }"] {
+        let (src, error) = data_error(literal);
+        assert_eq!(error.kind, Kind::EmptyPath("data"), "{literal}");
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
+    }
+}
+
+#[test]
+fn parse_reads_a_hex_data_table_like_the_bare_string() {
+    for (hex, expected) in [
+        ("90", vec![0x90]),
+        ("de ad be ef", vec![0xde, 0xad, 0xbe, 0xef]),
+        ("DEADBEEF", vec![0xde, 0xad, 0xbe, 0xef]),
+    ] {
+        assert_eq!(
+            data_value(&format!("{{ hex = \"{hex}\" }}")),
+            Value::Inline(expected),
+            "hex = {hex}"
+        );
+    }
+}
+
+#[test]
+fn parse_reports_bad_and_empty_hex_in_a_data_table() {
+    for hex in ["9", "zz", "90 9g", "0x90"] {
+        let (src, error) = data_error(&format!("{{ hex = \"{hex}\" }}"));
+        assert!(
+            matches!(error.kind, Kind::BadHex { key: "data", .. }),
+            "hex = {hex:?}: {error:?}"
+        );
+        assert_exact_value_span(&src, &error.span, &format!("\"{hex}\""));
+    }
+    for hex in ["", "  "] {
+        let (src, error) = data_error(&format!("{{ hex = \"{hex}\" }}"));
+        assert_eq!(error.kind, Kind::Empty("data"), "hex = {hex:?}");
+        assert_exact_value_span(&src, &error.span, &format!("\"{hex}\""));
+    }
+}
+
+#[test]
+fn parse_reads_a_text_data_table_as_utf8_without_a_terminator() {
+    let cases: [(&str, Vec<u8>); 6] = [
+        ("\"hi\"", vec![0x68, 0x69]),
+        ("\"a\"", vec![0x61]),
+        ("\"a b\"", vec![0x61, 0x20, 0x62]),
+        ("\"a\\nb\"", vec![0x61, 0x0a, 0x62]),
+        ("\"è\"", vec![0xc3, 0xa8]),
+        ("'C:\\x'", vec![0x43, 0x3a, 0x5c, 0x78]),
+    ];
+    for (literal, expected) in cases {
+        assert_eq!(
+            data_value(&format!("{{ text = {literal} }}")),
+            Value::Inline(expected),
+            "text = {literal}"
+        );
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_text_data_table() {
+    let (src, error) = data_error("{ text = \"\" }");
+
+    assert_eq!(error.kind, Kind::Empty("data"));
+    assert_exact_value_span(&src, &error.span, "\"\"");
+}
+
+#[test]
+fn parse_reads_a_little_endian_u32_data_table() {
+    let cases: [(&str, [u8; 4]); 9] = [
+        ("0", [0, 0, 0, 0]),
+        ("1", [1, 0, 0, 0]),
+        ("0xac3e0003", [0x03, 0x00, 0x3e, 0xac]),
+        ("0x12345678", [0x78, 0x56, 0x34, 0x12]),
+        ("1_000", [0xe8, 0x03, 0, 0]),
+        ("4294967295", [0xff; 4]),
+        ("\"0x12345678\"", [0x78, 0x56, 0x34, 0x12]),
+        ("\"0x1234_5678\"", [0x78, 0x56, 0x34, 0x12]),
+        ("\"0xFFFF_FFFF\"", [0xff; 4]),
+    ];
+    for (literal, expected) in cases {
+        assert_eq!(
+            data_value(&format!("{{ u32 = {literal} }}")),
+            Value::Inline(expected.to_vec()),
+            "u32 = {literal}"
+        );
+    }
+}
+
+#[test]
+fn parse_reads_a_little_endian_u64_data_table() {
+    let cases: [(&str, [u8; 8]); 8] = [
+        ("0", [0; 8]),
+        ("1", [1, 0, 0, 0, 0, 0, 0, 0]),
+        ("0x0102030405060708", [8, 7, 6, 5, 4, 3, 2, 1]),
+        ("0x0000_0001_1000_0000", [0, 0, 0, 0x10, 1, 0, 0, 0]),
+        (
+            "9223372036854775807",
+            [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+        ),
+        ("\"0x8000000000000000\"", [0, 0, 0, 0, 0, 0, 0, 0x80]),
+        ("\"0xffff_ffff_ffff_ffff\"", [0xff; 8]),
+        ("\"0x1\"", [1, 0, 0, 0, 0, 0, 0, 0]),
+    ];
+    for (literal, expected) in cases {
+        assert_eq!(
+            data_value(&format!("{{ u64 = {literal} }}")),
+            Value::Inline(expected.to_vec()),
+            "u64 = {literal}"
+        );
+    }
+}
+
+#[test]
+fn parse_reports_a_bad_unsigned_integer_in_a_data_table() {
+    let cases = [
+        ("u32", "-1"),
+        ("u32", "4294967296"),
+        ("u32", "\"0x1_0000_0000\""),
+        ("u32", "\"12\""),
+        ("u32", "\"0x\""),
+        ("u32", "\"0x_12\""),
+        ("u32", "\"0x12_\""),
+        ("u32", "\"0xzz\""),
+        ("u32", "\"-0x1\""),
+        ("u32", "\"\""),
+        ("u32", "1.5"),
+        ("u32", "true"),
+        ("u32", "[1]"),
+        ("u64", "-1"),
+        ("u64", "\"0x1_0000_0000_0000_0000\""),
+        ("u64", "\"18446744073709551615\""),
+        ("u64", "\"0x\""),
+        ("u64", "\"0xg\""),
+        ("u64", "1.5"),
+        ("u64", "false"),
+    ];
+    for (kind, literal) in cases {
+        let (src, error) = data_error(&format!("{{ {kind} = {literal} }}"));
+        let expected = if kind == "u32" {
+            Kind::Uint {
+                kind: "u32",
+                max: 0xffff_ffff,
+            }
+        } else {
+            Kind::Uint {
+                kind: "u64",
+                max: u64::MAX,
+            }
+        };
+        assert_eq!(error.kind, expected, "{kind} = {literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_reports_a_data_table_that_is_not_one_key() {
+    for literal in [
+        "{}",
+        "{ hex = \"90\", text = \"a\" }",
+        "{ u32 = 1, u64 = 2 }",
+        "{ file = \"a.bin\", bogus = 1 }",
+    ] {
+        let (src, error) = data_error(literal);
+        assert_eq!(error.kind, Kind::OneKeyTable("data"), "{literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_reports_an_unknown_data_table_kind() {
+    for kind in ["bogus", "regex", "rule", "string", "u16", "asm", "Hex"] {
+        let (src, error) = data_error(&format!("{{ {kind} = \"x\" }}"));
+        assert_eq!(
+            error.kind,
+            Kind::UnknownValueKind {
+                key: "data",
+                kind: kind.into(),
+                expected: "`hex`, `text`, `u32`, `u64` or `file`"
+            },
+            "{kind}"
+        );
+        assert_key_span(&src, &error.span, kind);
+    }
+}
+
+#[test]
+fn parse_reports_a_non_string_data_table_value_at_the_inner_value() {
+    for kind in ["hex", "text", "file"] {
+        let (src, error) = data_error(&format!("{{ {kind} = 7 }}"));
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "data",
+                expected: "a string"
+            },
+            "{kind}"
+        );
+        assert_exact_value_span(&src, &error.span, "7");
+    }
+    let (src, error) = data_error("{ text = true }");
+    assert_eq!(
+        error.kind,
+        Kind::WrongType {
+            key: "data",
+            expected: "a string"
+        }
+    );
+    assert_exact_value_span(&src, &error.span, "true");
+}
+
+#[test]
+fn parse_reports_other_data_value_types_as_wrong_type() {
+    for literal in ["5", "true", "1.5", "[\"90\"]", "[]"] {
+        let (src, error) = data_error(literal);
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "data",
+                expected: "a string or a one-key table"
+            },
+            "data = {literal}"
+        );
+        assert_within(&src, &error.span, &format!("data = {literal}"));
+    }
+}
+
+#[test]
+fn parse_reads_a_data_table_in_an_inline_patch() {
+    let src = "p = { signature = { text = \"ab\" }, data = { u32 = 1 } }\n";
+    let patch = one(src);
+
+    assert_eq!(pattern(&patch.signature).value, "{ 61 62 }");
+    assert_eq!(
+        patch.content,
+        Content::Data(Value::Inline(vec![1, 0, 0, 0]))
+    );
+}
+
+#[test]
+fn parse_reads_an_asm_file_reference() {
+    let src = with_asm("asm = \"@patch.s\"");
+    let Content::Asm(Value::File(path)) = one(&src).content else {
+        panic!("expected an asm file");
+    };
+
+    assert_eq!(path.value, path_of("patch.s"));
+    assert_value_span(&src, &path.span, "\"@patch.s\"");
+}
+
+#[test]
+fn parse_reads_an_asm_file_table() {
+    let src = with_asm("asm = { file = \"sub/patch.s\" }");
+    let Content::Asm(Value::File(path)) = one(&src).content else {
+        panic!("expected an asm file");
+    };
+
+    assert_eq!(path.value, path_of("sub/patch.s"));
+    assert_contains(&src, &path.span, "\"sub/patch.s\"");
+    assert_within(&src, &path.span, "asm = { file = \"sub/patch.s\" }");
+}
+
+#[test]
+fn parse_reads_the_same_asm_file_from_the_string_and_the_table_form() {
+    let Value::File(from_string) = asm_value("\"@p.s\"") else {
+        panic!("expected a file");
+    };
+    let Value::File(from_table) = asm_value("{ file = \"p.s\" }") else {
+        panic!("expected a file");
+    };
+
+    assert_eq!(from_string.value, from_table.value);
+}
+
+#[test]
+fn parse_reports_an_empty_asm_file_path() {
+    for literal in ["\"@\"", "{ file = \"\" }"] {
+        let (src, error) = asm_error(literal);
+        assert_eq!(error.kind, Kind::EmptyPath("asm"), "{literal}");
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
+    }
+}
+
+#[test]
+fn parse_reports_a_non_string_asm_file_value_at_the_inner_value() {
+    let (src, error) = asm_error("{ file = 7 }");
+
+    assert_eq!(
+        error.kind,
+        Kind::WrongType {
+            key: "asm",
+            expected: "a string"
+        }
+    );
+    assert_exact_value_span(&src, &error.span, "7");
+}
+
+#[test]
+fn parse_reports_an_unknown_asm_table_kind() {
+    for kind in ["text", "hex", "bogus", "u32"] {
+        let (src, error) = asm_error(&format!("{{ {kind} = \"nop\" }}"));
+        assert_eq!(
+            error.kind,
+            Kind::UnknownValueKind {
+                key: "asm",
+                kind: kind.into(),
+                expected: "`file`"
+            },
+            "{kind}"
+        );
+        assert_key_span(&src, &error.span, kind);
+    }
+}
+
+#[test]
+fn parse_still_asks_for_an_arch_when_asm_is_a_file() {
+    for literal in ["\"@p.s\"", "{ file = \"p.s\" }"] {
+        let src = doc(&[SIG, &format!("asm = {literal}")]);
+        let error = single_error(&src);
+
+        assert_eq!(error.kind, Kind::AsmNeedsArch, "{literal}");
+        assert_eq!(error.span.start, range_of(&src, "asm").start);
+    }
+}
+
+#[test]
+fn parse_reports_a_data_file_next_to_asm_as_a_content_conflict() {
+    let src = doc(&[SIG, ARCH, "data = \"@p.bin\"", "asm = \"@p.s\""]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_key_span(&src, &error.span, "asm");
+}
+
+#[test]
+fn parse_reads_every_value_form_in_one_file() {
+    let src = r#"
+rules = "rules"
+data = "data"
+
+[a]
+signature = "@a.yar::first"
+data = "@a.bin"
+
+[b]
+signature = { regex = 'x/y' }
+arch = "arm64"
+asm = { file = "b.s" }
+
+[c]
+signature = { rule = "rule c { condition: true }" }
+data = { u64 = 7 }
+"#;
+    let config = ok(src);
+
+    assert_eq!(config.patches.len(), 3);
+    assert!(config.settings.rules.is_some() && config.settings.data.is_some());
+    assert!(matches!(
+        config.patches[0].signature,
+        Signature::File { .. }
+    ));
+    assert_eq!(pattern(&config.patches[1].signature).value, "/x\\/y/");
+    assert!(matches!(
+        config.patches[1].content,
+        Content::Asm(Value::File(_))
+    ));
+    assert!(matches!(config.patches[2].signature, Signature::Rule(_)));
+    assert_eq!(
+        config.patches[2].content,
+        Content::Data(Value::Inline(vec![7, 0, 0, 0, 0, 0, 0, 0]))
+    );
+}
+
+#[test]
+fn parse_collects_the_value_errors_of_one_patch() {
+    let src = "\
+[p]
+signature = { bogus = \"x\" }
+data = { u32 = -1 }
+arch = \"arm64\"
+";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| matches!(
+        e.kind,
+        Kind::UnknownValueKind {
+            key: "signature",
+            ..
+        }
+    )));
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Uint { kind: "u32", .. }))
+    );
+}
+
+#[test]
+fn parse_collects_the_value_errors_of_several_patches() {
+    let src = "\
+[a]
+signature = \"@\"
+data = \"90\"
+
+[b]
+signature = \"48\"
+data = {}
+
+[c]
+signature = \"48\"
+arch = \"arm64\"
+asm = { text = \"nop\" }
+";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == Kind::EmptyPath("signature"))
+    );
+    assert!(errors.iter().any(|e| e.kind == Kind::OneKeyTable("data")));
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::UnknownValueKind { key: "asm", .. }))
+    );
+}
+
+#[test]
+fn parse_reports_value_errors_at_byte_spans_after_multibyte_characters() {
+    let src =
+        "[p]\ndescription = \"caffè ☕\"\nsignature = \"48\"\ndata = { u32 = -1 }\nbogus = 1\n";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let uint = errors
+        .iter()
+        .find(|e| matches!(e.kind, Kind::Uint { .. }))
+        .expect("uint error");
+    assert_within(src, &uint.span, "data = { u32 = -1 }");
+    let unknown = errors
+        .iter()
+        .find(|e| e.kind == Kind::UnknownKey("bogus".into()))
+        .expect("unknown key");
+    assert_key_span(src, &unknown.span, "bogus");
+}
+
+#[test]
+fn parse_reports_an_asm_table_that_is_not_one_key() {
+    for literal in [
+        "{}",
+        "{ file = \"a.s\", text = \"nop\" }",
+        "{ file = \"a.s\", file2 = \"b.s\" }",
+    ] {
+        let (src, error) = asm_error(literal);
+        assert_eq!(error.kind, Kind::OneKeyTable("asm"), "{literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_does_not_count_whitespace_only_text_or_regex_as_empty() {
+    assert_eq!(signature_of("{ text = \" \" }"), "{ 20 }");
+    assert_eq!(signature_of("{ regex = \" \" }"), "/ /");
+}
+
+#[test]
+fn parse_escapes_a_slash_after_an_even_run_of_backslashes() {
+    assert_eq!(signature_of("{ regex = 'a\\\\/b' }"), "/a\\\\\\/b/");
+    assert_eq!(signature_of("{ regex = 'a\\\\\\/b' }"), "/a\\\\\\/b/");
+}
+
+#[test]
+fn parse_accepts_only_a_lowercase_0x_prefix_in_unsigned_strings() {
+    for kind in ["u32", "u64"] {
+        for literal in ["\"0X10\"", "\"0Xff\""] {
+            let (src, error) = data_error(&format!("{{ {kind} = {literal} }}"));
+            assert!(
+                matches!(error.kind, Kind::Uint { .. }),
+                "{kind} = {literal}"
+            );
+            assert_exact_value_span(&src, &error.span, literal);
+            let (_, error) = signature_error(&format!("{{ {kind} = {literal} }}"));
+            assert!(
+                matches!(error.kind, Kind::Uint { .. }),
+                "{kind} = {literal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parse_reports_a_non_string_setting_at_its_value() {
+    for (line, literal) in [
+        ("rules = 5", "5"),
+        ("data = true", "true"),
+        ("rules = [\"a\"]", "[\"a\"]"),
+    ] {
+        let src = with_settings(&[line]);
+        let error = single_error(&src);
+        assert!(matches!(error.kind, Kind::WrongType { .. }), "{line}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
 }

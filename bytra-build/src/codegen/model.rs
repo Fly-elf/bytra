@@ -28,8 +28,12 @@ pub(crate) enum Subtype {
 
 pub(crate) enum Area {
     Whole,
-    Segments(Vec<String>),
-    Sections(Vec<(String, String)>),
+    Places(Vec<Place>),
+}
+
+pub(crate) enum Place {
+    Segment(String),
+    Section(String, String),
 }
 
 pub(crate) struct Patch {

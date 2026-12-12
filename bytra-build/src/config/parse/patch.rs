@@ -1,0 +1,145 @@
+use std::ops::Range;
+
+use toml::de::{DeTable, DeValue};
+
+use super::{
+    error_at, in_file_order,
+    scalar::{parse_arch, parse_matches, parse_offset, parse_segment},
+    string,
+    value::{parse_asm_value, parse_data_value, parse_signature_value},
+    wrong_type,
+};
+use crate::{
+    config::{Arch, Content, Matches, PatchDef, Place, Signature, Spanned as Located, Value},
+    error::{ConfigError, ConfigErrorKind},
+};
+
+struct Fields {
+    description: Option<String>,
+    arch: Option<Arch>,
+    area: Vec<Place>,
+    signature: Option<Signature>,
+    offset: i64,
+    data: Option<Value<Vec<u8>>>,
+    asm: Option<Value<Located<String>>>,
+    content_keys: Vec<(&'static str, Range<usize>)>,
+    matches: Matches,
+    skip_unmatched: bool,
+}
+
+pub(super) fn patch_def(
+    name: Located<String>,
+    table: &DeTable<'_>,
+    errors: &mut Vec<ConfigError>,
+) -> Option<PatchDef> {
+    let before = errors.len();
+    let fields = read_fields(table, errors);
+    check_fields(&fields, &name, table, errors);
+    if errors.len() > before {
+        return None;
+    }
+    build(name, fields)
+}
+
+fn read_fields(table: &DeTable<'_>, errors: &mut Vec<ConfigError>) -> Fields {
+    let mut fields = Fields {
+        description: None,
+        arch: None,
+        area: Vec::new(),
+        signature: None,
+        offset: 0,
+        data: None,
+        asm: None,
+        content_keys: Vec::new(),
+        matches: Matches::All,
+        skip_unmatched: false,
+    };
+
+    for (key, value) in in_file_order(table) {
+        let span = value.span();
+        let value = value.get_ref();
+        let mut push = |result: Result<(), ConfigError>| {
+            if let Err(error) = result {
+                errors.push(error);
+            }
+        };
+        match key.get_ref().as_ref() {
+            "description" => push(string(value, span, "description").map(|s| {
+                fields.description = Some(s.to_owned());
+            })),
+            "arch" => push(
+                string(value, span.clone(), "arch")
+                    .and_then(|s| parse_arch(s, span))
+                    .map(|a| fields.arch = Some(a)),
+            ),
+            "segment" => push(parse_segment(value, span).map(|a| fields.area = a)),
+            "signature" => {
+                push(parse_signature_value(value, span).map(|s| fields.signature = Some(s)));
+            }
+            "offset" => push(parse_offset(value, span).map(|o| fields.offset = o)),
+            "data" => {
+                fields.content_keys.push(("data", key.span()));
+                push(parse_data_value(value, span).map(|d| fields.data = Some(d)));
+            }
+            "asm" => {
+                fields.content_keys.push(("asm", key.span()));
+                push(parse_asm_value(value, span).map(|a| fields.asm = Some(a)));
+            }
+            "matches" => push(parse_matches(value, span).map(|m| fields.matches = m)),
+            "skip_unmatched" => match value {
+                DeValue::Boolean(flag) => fields.skip_unmatched = *flag,
+                _ => push(Err(wrong_type(span, "skip_unmatched", "a boolean"))),
+            },
+            other => push(Err(error_at(
+                key.span(),
+                ConfigErrorKind::UnknownKey(other.to_owned()),
+            ))),
+        }
+    }
+    fields
+}
+
+fn check_fields(
+    fields: &Fields,
+    name: &Located<String>,
+    table: &DeTable<'_>,
+    errors: &mut Vec<ConfigError>,
+) {
+    if !table.contains_key("signature") {
+        errors.push(error_at(
+            name.span.clone(),
+            ConfigErrorKind::MissingKey("signature"),
+        ));
+    }
+    match fields.content_keys.as_slice() {
+        [] => errors.push(error_at(name.span.clone(), ConfigErrorKind::MissingContent)),
+        [_, (_, second), ..] => {
+            errors.push(error_at(second.clone(), ConfigErrorKind::ContentConflict))
+        }
+        _ => {}
+    }
+    if let Some((_, span)) = fields.content_keys.iter().find(|(key, _)| *key == "asm")
+        && fields.arch.is_none()
+        && !table.contains_key("arch")
+    {
+        errors.push(error_at(span.clone(), ConfigErrorKind::AsmNeedsArch));
+    }
+}
+
+fn build(name: Located<String>, fields: Fields) -> Option<PatchDef> {
+    Some(PatchDef {
+        name,
+        description: fields.description,
+        arch: fields.arch,
+        area: fields.area,
+        signature: fields.signature?,
+        offset: fields.offset,
+        content: match (fields.data, fields.asm) {
+            (Some(value), _) => Content::Data(value),
+            (None, Some(value)) => Content::Asm(value),
+            (None, None) => return None,
+        },
+        matches: fields.matches,
+        skip_unmatched: fields.skip_unmatched,
+    })
+}

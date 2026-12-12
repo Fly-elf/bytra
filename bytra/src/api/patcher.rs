@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use log::{debug, info, trace};
 
-use super::private::{Area, Scope};
+use super::private::{Area, Place, Scope};
 use super::resolve::{Scan, resolve};
 use super::{Patch, Report, Status};
 use crate::scan::Rules;
@@ -231,29 +231,7 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
         .iter()
         .map(|&index| {
             let slice = &slices[index];
-            let ranges: Vec<_> = match &scope.area {
-                Area::Whole => vec![slice.range.clone()],
-                Area::Segments(names) => names
-                    .iter()
-                    .filter_map(|name| {
-                        let range = slice.segment(name);
-                        if range.is_none() {
-                            debug!("{} slice: segment {name} absent", slice.arch);
-                        }
-                        range
-                    })
-                    .collect(),
-                Area::Sections(pairs) => pairs
-                    .iter()
-                    .filter_map(|(segment, section)| {
-                        let range = slice.section(segment, section);
-                        if range.is_none() {
-                            debug!("{} slice: section {segment},{section} absent", slice.arch);
-                        }
-                        range
-                    })
-                    .collect(),
-            };
+            let ranges = area_ranges(slice, &scope.area);
             if ranges.is_empty() {
                 debug!("{} slice: no listed segment or section present", slice.arch);
                 return Scan::Missing;
@@ -276,4 +254,29 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
             )
         })
         .collect()
+}
+
+fn area_ranges(slice: &macho::Slice, area: &Area) -> Vec<std::ops::Range<usize>> {
+    match area {
+        Area::Whole => vec![slice.range.clone()],
+        Area::Places(places) => places
+            .iter()
+            .filter_map(|place| match place {
+                Place::Segment(name) => {
+                    let range = slice.segment(name);
+                    if range.is_none() {
+                        debug!("{} slice: segment {name} absent", slice.arch);
+                    }
+                    range
+                }
+                Place::Section(segment, section) => {
+                    let range = slice.section(segment, section);
+                    if range.is_none() {
+                        debug!("{} slice: section {segment},{section} absent", slice.arch);
+                    }
+                    range
+                }
+            })
+            .collect(),
+    }
 }

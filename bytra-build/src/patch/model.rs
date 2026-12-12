@@ -1,4 +1,4 @@
-use crate::config::{Arch, Area, Matches};
+use crate::config::{Arch, Matches, Place};
 use crate::diagnostic::Location;
 
 pub(crate) struct Patch {
@@ -19,6 +19,6 @@ pub(crate) struct Variant {
 
 pub(crate) struct Scope {
     pub(crate) arch: Option<Arch>,
-    pub(crate) area: Option<Area>,
+    pub(crate) area: Vec<Place>,
     pub(crate) rules: Vec<u8>,
 }

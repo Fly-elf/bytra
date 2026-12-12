@@ -12,12 +12,16 @@ cargo run -q --manifest-path examples/basics/Cargo.toml --bin basic
 | `basic` | Patch a copy of the app in place, print the `Report`, re-sign it and run it before and after. |
 | `out_file` | Write the result to another file with `.out(path)`; the original stays untouched. |
 | `asm` | Patches written as assembly with `asm`, assembled at build time; needs `llvm-tools` (below). |
+| `typed_values` | Typed values (`{ text }`, `{ u32 }`), a rule picked from a `.yar` file and data read from a file. |
 | `fat_binary` | Per-slice `Report` of a fat binary, then run both the arm64 and the x86_64 slice. |
 | `errors` | Handle `Error::Patches`, `Error::Format` and `Error::Io`. |
 
 The demo binaries (fat, arm64-only and x86_64-only) are built by `build.rs`, which then runs
 `bytra_build::compile("patches.toml")`. A real project only needs that `compile` line and its own
 `patches.toml`. Each example declares `mod patches { bytra::include_patches!(); }` as your crate would.
+
+`patches.toml` sets `rules = "rules"` and `data = "data"`: the folders, relative to the patch file, where
+`"@banner.yar::release_banner"` signatures and `"@banner.txt"` data are read from.
 
 The `asm` patches are assembled by `llc` from rustup's `llvm-tools` component: run `rustup component add
 llvm-tools` once (or add `components = ["llvm-tools"]` to your `rust-toolchain.toml`) before building.

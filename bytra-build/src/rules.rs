@@ -1,24 +1,186 @@
-use yara_x::Compiler;
+use std::borrow::Cow;
+use std::ops::Range;
 
-use crate::error::RuleError;
+use yara_x::Compiler;
+use yara_x_parser::ast::{AST, Error as AstError, Item, RuleFlags, WithSpan};
+use yara_x_parser::cst::{CSTStream, Event, SyntaxKind};
+use yara_x_parser::{Parser, Span};
+
+use crate::error::{CutError, CutErrorKind, RuleError};
 
 pub(crate) struct Rule<'a> {
     pub(crate) ident: &'a str,
-    pub(crate) pattern: &'a str,
+    pub(crate) body: Body<'a>,
+}
+
+pub(crate) enum Body<'a> {
+    Pattern(&'a str),
+    Source(&'a str),
+}
+
+pub(crate) struct YarFile<'s> {
+    source: &'s str,
+    rules: Vec<Decl<'s>>,
+}
+
+struct Decl<'s> {
+    name: &'s str,
+    ident: Range<usize>,
+    text: Range<usize>,
+    global: bool,
+    private: bool,
+    patterns: usize,
+}
+
+pub(crate) struct CutRule {
+    pub(crate) text: String,
+    origin: usize,
+    ident: Range<usize>,
+    old_len: usize,
+}
+
+fn cut_error(span: &Span, kind: CutErrorKind) -> CutError {
+    CutError {
+        span: Some(span.range()),
+        kind,
+    }
+}
+
+fn syntax_error(error: &AstError) -> CutError {
+    let (span, message) = match error {
+        AstError::SyntaxError { message, span }
+        | AstError::InvalidInteger { message, span }
+        | AstError::InvalidFloat { message, span }
+        | AstError::InvalidRegexpModifier { message, span }
+        | AstError::InvalidEscapeSequence { message, span } => (span, message.clone()),
+        AstError::InvalidUTF8(span) => (span, "invalid UTF-8".to_owned()),
+        AstError::UnexpectedEscapeSequence(span) => (span, "unexpected escape sequence".to_owned()),
+    };
+    cut_error(span, CutErrorKind::Syntax(message))
+}
+
+impl<'s> YarFile<'s> {
+    pub(crate) fn parse(source: &'s str) -> Result<Self, Vec<CutError>> {
+        let ast = AST::from(source);
+        let mut errors: Vec<_> = ast.errors().iter().map(syntax_error).collect();
+        for item in ast.items() {
+            match item {
+                Item::Import(import) => {
+                    errors.push(cut_error(&import.span(), CutErrorKind::Import));
+                }
+                Item::Include(include) => {
+                    errors.push(cut_error(&include.span(), CutErrorKind::Include));
+                }
+                Item::Rule(_) => {}
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let mut depth = 0_usize;
+        let mut decls = Vec::new();
+        for event in CSTStream::from(Parser::new(source.as_bytes())) {
+            match event {
+                Event::Begin { kind, span } => {
+                    if depth == 1 && kind == SyntaxKind::RULE_DECL {
+                        decls.push(span.range());
+                    }
+                    depth += 1;
+                }
+                Event::End { .. } => depth -= 1,
+                _ => {}
+            }
+        }
+        let rules = ast
+            .rules()
+            .zip(decls)
+            .map(|(rule, text)| Decl {
+                name: rule.identifier.name,
+                ident: rule.identifier.span().range(),
+                text,
+                global: rule.flags.contains(RuleFlags::Global),
+                private: rule.flags.contains(RuleFlags::Private),
+                patterns: rule.patterns.as_ref().map_or(0, Vec::len),
+            })
+            .collect();
+        Ok(Self { source, rules })
+    }
+
+    pub(crate) fn cut(&self, rule: Option<&str>, ident: &str) -> Result<CutRule, CutError> {
+        let unplaced = |kind| CutError { span: None, kind };
+        let decl = match rule {
+            None => match self.rules.as_slice() {
+                [only] => only,
+                [] => return Err(unplaced(CutErrorKind::NoRules)),
+                many => return Err(unplaced(CutErrorKind::ManyRules(many.len()))),
+            },
+            Some(name) => self
+                .rules
+                .iter()
+                .find(|decl| decl.name == name)
+                .ok_or_else(|| unplaced(CutErrorKind::NotFound(name.to_owned())))?,
+        };
+        let reject = |kind| CutError {
+            span: Some(decl.ident.clone()),
+            kind,
+        };
+        if decl.global {
+            return Err(reject(CutErrorKind::Global));
+        }
+        if decl.private {
+            return Err(reject(CutErrorKind::Private));
+        }
+        if decl.patterns != 1 {
+            return Err(reject(CutErrorKind::PatternCount(decl.patterns)));
+        }
+        let before = &self.source[decl.text.start..decl.ident.start];
+        let after = &self.source[decl.ident.end..decl.text.end];
+        Ok(CutRule {
+            text: format!("{before}{ident}{after}"),
+            origin: decl.text.start,
+            ident: before.len()..before.len() + ident.len(),
+            old_len: decl.ident.len(),
+        })
+    }
+}
+
+impl CutRule {
+    pub(crate) fn source_offset(&self, offset: usize) -> usize {
+        if offset < self.ident.start {
+            self.origin + offset
+        } else if offset < self.ident.end {
+            self.origin + self.ident.start
+        } else {
+            self.origin + offset - self.ident.len() + self.old_len
+        }
+    }
 }
 
 pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Vec<u8>, Vec<RuleError>> {
     let mut compiler = Compiler::new();
     let mut errors = Vec::new();
-    for (rule, Rule { ident, pattern }) in rules.iter().enumerate() {
-        let source = format!("rule {ident} {{ strings: $a = {pattern} condition: $a }}");
-        if let Err(error) = compiler.add_source(source.as_str()) {
-            let label = error.labels().next().map(|label| label.text().to_owned());
-            let message = match label {
-                Some(label) => format!("{}: {label}", error.title()),
+    for (rule, Rule { ident, body }) in rules.iter().enumerate() {
+        let source = match body {
+            Body::Pattern(pattern) => Cow::Owned(format!(
+                "rule {ident} {{ strings: $a = {pattern} condition: $a }}"
+            )),
+            Body::Source(source) => Cow::Borrowed(*source),
+        };
+        if let Err(error) = compiler.add_source(&*source) {
+            let label = error.labels().next();
+            let message = match &label {
+                Some(label) => format!("{}: {}", error.title(), label.text()),
                 None => error.title().to_owned(),
             };
-            errors.push(RuleError { rule, message });
+            let offset = match body {
+                Body::Source(_) => label.map(|label| label.span().start()),
+                Body::Pattern(_) => None,
+            };
+            errors.push(RuleError {
+                rule,
+                message,
+                offset,
+            });
         }
     }
     if !errors.is_empty() {

@@ -1,8 +1,15 @@
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
+    pub(crate) settings: Settings,
     pub(crate) patches: Vec<PatchDef>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub(crate) rules: Option<Spanned<PathBuf>>,
+    pub(crate) data: Option<Spanned<PathBuf>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,8 +17,8 @@ pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
     pub(crate) arch: Option<Arch>,
-    pub(crate) area: Option<Area>,
-    pub(crate) signature: Spanned<String>,
+    pub(crate) area: Vec<Place>,
+    pub(crate) signature: Signature,
     pub(crate) offset: i64,
     pub(crate) content: Content,
     pub(crate) matches: Matches,
@@ -19,9 +26,25 @@ pub(crate) struct PatchDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Signature {
+    Pattern(Spanned<String>),
+    Rule(Spanned<String>),
+    File {
+        path: Spanned<PathBuf>,
+        rule: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Content {
-    Data(Vec<u8>),
-    Asm(Spanned<String>),
+    Data(Value<Vec<u8>>),
+    Asm(Value<Spanned<String>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Value<T> {
+    Inline(T),
+    File(Spanned<PathBuf>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,9 +57,9 @@ pub(crate) enum Arch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Area {
-    Segments(Vec<String>),
-    Sections(Vec<(String, String)>),
+pub(crate) enum Place {
+    Segment(String),
+    Section(String, String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

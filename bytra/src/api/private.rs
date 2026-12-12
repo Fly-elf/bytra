@@ -54,8 +54,13 @@ pub enum Select {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Area {
     Whole,
-    Segments(&'static [&'static str]),
-    Sections(&'static [(&'static str, &'static str)]),
+    Places(&'static [Place]),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    Segment(&'static str),
+    Section(&'static str, &'static str),
 }
 
 #[derive(Debug, PartialEq, Eq)]

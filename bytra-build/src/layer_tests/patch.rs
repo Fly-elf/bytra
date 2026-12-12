@@ -7,7 +7,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::config::{Arch, Area, Matches};
+use crate::config::{Arch, Matches, Place};
 use crate::diagnostic::{Diagnostic, Location};
 use crate::patch::{PatchSet, Scope};
 
@@ -112,7 +112,7 @@ fn load_reads_a_minimal_patch_with_defaults() {
 
     assert_eq!(set.scopes().len(), 1);
     assert_eq!(set.scopes()[0].arch, None);
-    assert_eq!(set.scopes()[0].area, None);
+    assert!(set.scopes()[0].area.is_empty());
     let found = hits(&set.scopes()[0], &[0x00, 0x48, 0x89, 0x00]);
     assert_eq!(found["p0"], vec![1..3]);
     assert_eq!(set.files(), std::slice::from_ref(&fx.root));
@@ -124,7 +124,7 @@ fn load_carries_every_option_into_the_patch_and_its_scope() {
 [everything]
 description = "does it all"
 arch = "arm64e"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 1f 20 03 d5 }"
 offset = -4
 data = "c0 03 5f d6"
@@ -147,7 +147,7 @@ skip_unmatched = true
     assert_eq!(scope.arch, Some(Arch::Arm64e));
     assert_eq!(
         scope.area,
-        Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
     let found = hits(scope, &[0x1f, 0x20, 0x03, 0xd5]);
     assert_eq!(found["p0"], vec![0..4]);
@@ -272,7 +272,7 @@ b = { arch = \"arm64\", segment = \"__TEXT\", signature = \"03\", data = \"04\" 
 
 #[test]
 fn load_separates_scopes_by_arch_and_area() {
-    let cases: [(&str, &str, bool); 11] = [
+    let cases: [(&str, &str, bool); 15] = [
         ("", "", true),
         ("arch = \"arm64\"", "arch = \"arm64\"", true),
         ("arch = \"arm64\"", "arch = \"x86_64\"", false),
@@ -281,15 +281,31 @@ fn load_separates_scopes_by_arch_and_area() {
         ("segment = \"__TEXT\"", "segment = \"__TEXT\"", true),
         ("segment = \"__TEXT\"", "segment = \"__DATA\"", false),
         ("segment = \"__TEXT\"", "", false),
-        ("segment = \"__TEXT\"", "section = \"__TEXT,__text\"", false),
+        ("segment = \"__TEXT\"", "segment = [\"__TEXT\"]", true),
+        ("segment = \"__TEXT\"", "segment = \"__TEXT,__text\"", false),
         (
-            "section = \"__TEXT,__text\"",
-            "section = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__text\"",
             true,
         ),
         (
-            "section = \"__TEXT,__text\"",
-            "section = \"__TEXT,__const\"",
+            "segment = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__const\"",
+            false,
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            true,
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            "segment = [\"__TEXT,__text\", \"__DATA\"]",
+            false,
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            "segment = \"__DATA\"",
             false,
         ),
     ];
@@ -320,6 +336,65 @@ c = { segment = [\"__TEXT\", \"__DATA\"], signature = \"05\", data = \"06\" }
     assert_eq!(set.scopes().len(), 2);
     let indexes: Vec<_> = set.patches().iter().map(|p| p.variants[0].scope).collect();
     assert_eq!(indexes, [0, 1, 0]);
+}
+
+#[test]
+fn load_carries_a_mixed_segment_list_into_the_scope_in_file_order() {
+    let src = "\
+a = { segment = [\"__DATA\", \"__TEXT,__text\", \"__TEXT,__const\", \"__LINKEDIT\"], signature = \"01\", data = \"02\" }
+";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(
+        set.scopes()[0].area,
+        vec![
+            Place::Segment("__DATA".into()),
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Section("__TEXT".into(), "__const".into()),
+            Place::Segment("__LINKEDIT".into()),
+        ]
+    );
+}
+
+#[test]
+fn load_reports_a_segment_listed_with_its_own_section_at_the_entry() {
+    let src = "\
+a = { segment = [\"__TEXT\", \"__TEXT,__text\"], signature = \"01\", data = \"02\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let message = &diagnostics[0].message;
+    assert!(message.contains("__TEXT"), "{message}");
+    assert_eq!(diagnostics[0].location.as_ref().unwrap().line, 1);
+}
+
+#[test]
+fn load_reports_an_entry_listed_twice() {
+    let src = "\
+a = { segment = [\"__TEXT,__text\", \"__TEXT,__text\"], signature = \"01\", data = \"02\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0].message.contains("__TEXT,__text"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn load_rejects_the_old_section_key() {
+    let src = "\
+a = { section = \"__TEXT,__text\", signature = \"01\", data = \"02\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0].message.contains("section"),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]
@@ -366,12 +441,15 @@ c = { arch = \"arm64\", signature = \"05\", data = \"06\" }
 
     let scope_of = |i: usize| &set.scopes()[set.patches()[i].variants[0].scope];
     assert_eq!(scope_of(0).arch, Some(Arch::Arm64));
-    assert_eq!(scope_of(0).area, None);
+    assert!(scope_of(0).area.is_empty());
     assert_eq!(scope_of(2).arch, Some(Arch::Arm64));
     assert_eq!(scope_of(1).arch, Some(Arch::X86_64));
     assert_eq!(
         scope_of(1).area,
-        Some(Area::Segments(vec!["__TEXT".into(), "__DATA".into()]))
+        vec![
+            Place::Segment("__TEXT".into()),
+            Place::Segment("__DATA".into())
+        ]
     );
 }
 
@@ -868,11 +946,11 @@ c = { arch = \"arm64\", signature = \"03\", data = \"be ef\" }
 #[test]
 fn load_gives_asm_patches_the_same_scopes_and_options_as_data_ones() {
     let src = "\
-a = { arch = \"arm64\", section = \"__TEXT,__text\", signature = \"01 02\", data = \"00\" }
+a = { arch = \"arm64\", segment = \"__TEXT,__text\", signature = \"01 02\", data = \"00\" }
 [b]
 description = \"patched in assembly\"
 arch = \"arm64\"
-section = \"__TEXT,__text\"
+segment = \"__TEXT,__text\"
 signature = \"03 04\"
 offset = -4
 asm = \"ret\"
@@ -1344,5 +1422,1325 @@ data = \"02\"
             assert!(diagnostics[1].message.starts_with("`llc` not found at"));
             assert_located(&diagnostics[2], &fx.root, 11, &[13, 14]);
         },
+    );
+}
+
+const ONE: &str = "rule one { strings: $a = { 01 02 } condition: $a }\n";
+const TWO: &str = "rule two { strings: $a = { 03 04 } condition: $a }\n";
+const BLOB: [u8; 7] = [0x00, 0xff, 0x0a, 0x0d, 0x0a, 0xc3, 0x28];
+const NOT_UTF8: [u8; 3] = [0xff, 0xfe, b'x'];
+
+fn dir(fx: &Fixture) -> &Path {
+    fx.root.parent().expect("the root file has a dir")
+}
+
+fn put(fx: &Fixture, rel: &str, contents: &[u8]) -> PathBuf {
+    let path = dir(fx).join(rel);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("create the dir");
+    fs::write(&path, contents).expect("write the file");
+    path
+}
+
+fn load_with(
+    root_rel: &str,
+    src: &str,
+    files: &[(&str, &[u8])],
+) -> (Fixture, Result<PatchSet, Vec<Diagnostic>>) {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let root = tmp.path().join(root_rel);
+    fs::create_dir_all(root.parent().expect("a parent")).expect("create the root dir");
+    fs::write(&root, src).expect("write the root file");
+    let fx = Fixture { _dir: tmp, root };
+    for (rel, contents) in files {
+        put(&fx, rel, contents);
+    }
+    let result = PatchSet::load(&fx.root);
+    (fx, result)
+}
+
+fn ok_with(src: &str, files: &[(&str, &[u8])]) -> (Fixture, PatchSet) {
+    match load_with(FILE_NAME, src, files) {
+        (fx, Ok(set)) => (fx, set),
+        (_, Err(diagnostics)) => panic!("expected Ok for {src:?}, got {diagnostics:?}"),
+    }
+}
+
+fn err_with(src: &str, files: &[(&str, &[u8])]) -> (Fixture, Vec<Diagnostic>) {
+    match load_with(FILE_NAME, src, files) {
+        (fx, Err(diagnostics)) => (fx, diagnostics),
+        (_, Ok(set)) => panic!(
+            "expected diagnostics for {src:?}, loaded {} patches",
+            set.patches().len()
+        ),
+    }
+}
+
+fn expected_files(fx: &Fixture, rels: &[&str]) -> Vec<PathBuf> {
+    std::iter::once(fx.root.clone())
+        .chain(rels.iter().map(|rel| dir(fx).join(rel)))
+        .collect()
+}
+
+/// A one-patch config whose `key` (`signature`, `data` or `asm`) holds `literal`.
+fn patch_using(key: &str, literal: &str) -> String {
+    match key {
+        "signature" => format!("[p]\nsignature = {literal}\ndata = \"01\"\n"),
+        "data" => format!("[p]\nsignature = \"01\"\ndata = {literal}\n"),
+        "asm" => format!("[p]\narch = \"arm64\"\nsignature = \"01\"\nasm = {literal}\n"),
+        other => panic!("unknown key {other}"),
+    }
+}
+
+#[test]
+fn load_reads_a_data_file_byte_for_byte() {
+    for literal in ["\"@blob.bin\"", "{ file = \"blob.bin\" }"] {
+        let src = patch_using("data", literal);
+
+        let (fx, set) = ok_with(&src, &[("blob.bin", &BLOB[..])]);
+
+        assert_eq!(data_of(&set), [BLOB.to_vec()], "{literal}");
+        assert_eq!(set.files(), expected_files(&fx, &["blob.bin"]), "{literal}");
+    }
+}
+
+#[test]
+fn load_keeps_a_data_file_of_one_newline_as_it_is() {
+    let (_fx, set) = ok_with(&patch_using("data", "\"@nl.bin\""), &[("nl.bin", b"\n")]);
+
+    assert_eq!(data_of(&set), [vec![0x0a]]);
+}
+
+#[test]
+fn load_gives_the_same_data_file_to_every_patch_that_names_it() {
+    let src = "\
+[a]
+signature = \"01\"
+data = \"@blob.bin\"
+
+[b]
+signature = \"02\"
+data = { file = \"blob.bin\" }
+";
+
+    let (fx, set) = ok_with(src, &[("blob.bin", &BLOB[..])]);
+
+    assert_eq!(data_of(&set), [BLOB.to_vec(), BLOB.to_vec()]);
+    assert_eq!(set.files(), expected_files(&fx, &["blob.bin"]));
+}
+
+#[test]
+fn load_resolves_data_files_against_the_data_setting() {
+    let cases = [
+        ("", "blob.bin"),
+        ("data = \"blobs\"\n", "blobs/blob.bin"),
+        ("data = \"a/b\"\n", "a/b/blob.bin"),
+        ("rules = \"elsewhere\"\n", "blob.bin"),
+    ];
+    for (settings, rel) in cases {
+        let src = format!("{settings}{}", patch_using("data", "\"@blob.bin\""));
+
+        let (fx, set) = ok_with(&src, &[(rel, &BLOB[..])]);
+
+        assert_eq!(data_of(&set), [BLOB.to_vec()], "{settings:?}");
+        assert_eq!(set.files(), expected_files(&fx, &[rel]), "{settings:?}");
+    }
+}
+
+#[test]
+fn load_resolves_a_data_path_with_directories_against_the_data_setting() {
+    let src = format!(
+        "data = \"blobs\"\n{}",
+        patch_using("data", "\"@sub/x.bin\"")
+    );
+
+    let (fx, set) = ok_with(&src, &[("blobs/sub/x.bin", &BLOB[..])]);
+
+    assert_eq!(data_of(&set), [BLOB.to_vec()]);
+    assert_eq!(set.files(), expected_files(&fx, &["blobs/sub/x.bin"]));
+}
+
+#[test]
+fn load_resolves_signature_files_against_the_rules_setting() {
+    let cases = [
+        ("", "one.yar"),
+        ("rules = \"rules\"\n", "rules/one.yar"),
+        ("rules = \"a/b\"\n", "a/b/one.yar"),
+        ("data = \"elsewhere\"\n", "one.yar"),
+    ];
+    for (settings, rel) in cases {
+        let src = format!("{settings}{}", patch_using("signature", "\"@one.yar\""));
+
+        let (fx, set) = ok_with(&src, &[(rel, ONE.as_bytes())]);
+
+        let found = hits(&set.scopes()[0], &[0x00, 0x01, 0x02]);
+        assert_eq!(found["p0"], vec![1..3], "{settings:?}");
+        assert_eq!(set.files(), expected_files(&fx, &[rel]), "{settings:?}");
+    }
+}
+
+#[test]
+fn load_takes_base_dirs_from_the_dir_of_the_root_file() {
+    let src = "rules = \"r\"\ndata = \"d\"\n[p]\nsignature = \"@one.yar\"\ndata = \"@blob.bin\"\n";
+    let (fx, result) = load_with(
+        "config/patches.toml",
+        src,
+        &[("r/one.yar", ONE.as_bytes()), ("d/blob.bin", &BLOB[..])],
+    );
+
+    let set = result.unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(data_of(&set), [BLOB.to_vec()]);
+    let mut files = set.files().to_vec();
+    assert_eq!(files.remove(0), fx.root);
+    files.sort();
+    assert_eq!(
+        files,
+        [dir(&fx).join("d/blob.bin"), dir(&fx).join("r/one.yar"),]
+    );
+}
+
+#[test]
+fn load_keeps_each_kind_of_file_in_its_own_base_dir() {
+    let src = "\
+rules = \"r\"
+data = \"d\"
+
+[a]
+signature = \"@x.yar\"
+data = \"01\"
+
+[b]
+arch = \"arm64\"
+signature = \"02\"
+asm = \"@y.s\"
+
+[c]
+signature = \"03\"
+data = \"@z.bin\"
+";
+    let (fx, set) = ok_with(
+        src,
+        &[
+            ("r/x.yar", ONE.as_bytes()),
+            ("d/x.yar", b"not a rule at all"),
+            ("d/y.s", b"mov w0, #1\nret\n"),
+            ("r/y.s", b"bogus"),
+            ("d/z.bin", &[0xaa]),
+            ("r/z.bin", &[0xbb]),
+        ],
+    );
+
+    assert_eq!(
+        data_of(&set),
+        [vec![0x01], ARM64_MOV_RET.to_vec(), vec![0xaa]]
+    );
+    assert_eq!(
+        set.files(),
+        expected_files(&fx, &["r/x.yar", "d/y.s", "d/z.bin"])
+    );
+}
+
+#[test]
+fn load_lists_files_in_first_reference_order_without_duplicates() {
+    let src = "\
+[a]
+signature = \"@z.yar::one\"
+data = \"01\"
+
+[b]
+signature = \"02\"
+data = \"@m.bin\"
+
+[c]
+signature = \"@z.yar::two\"
+data = \"03\"
+
+[d]
+signature = \"04\"
+data = \"@m.bin\"
+
+[e]
+signature = \"05\"
+data = \"@a.bin\"
+
+[f]
+arch = \"arm64\"
+signature = \"06\"
+asm = \"@s.s\"
+
+[g]
+arch = \"x86_64\"
+signature = \"07\"
+asm = \"@s.s\"
+";
+    let both = format!("{ONE}{TWO}");
+
+    let (fx, set) = ok_with(
+        src,
+        &[
+            ("z.yar", both.as_bytes()),
+            ("m.bin", b"\x01"),
+            ("a.bin", b"\x02"),
+            ("s.s", b"nop\n"),
+        ],
+    );
+
+    assert_eq!(
+        set.files(),
+        expected_files(&fx, &["z.yar", "m.bin", "a.bin", "s.s"])
+    );
+}
+
+#[test]
+fn load_lists_the_signature_and_data_files_of_one_patch() {
+    let src = "[p]\nsignature = \"@one.yar\"\ndata = \"@blob.bin\"\n";
+
+    let (fx, set) = ok_with(src, &[("one.yar", ONE.as_bytes()), ("blob.bin", &BLOB[..])]);
+
+    assert_eq!(set.files(), expected_files(&fx, &["one.yar", "blob.bin"]));
+}
+
+#[test]
+fn load_lists_only_the_root_file_for_inline_values() {
+    let src = "[p]\nsignature = { rule = \"rule r { strings: $a = { 01 } condition: $a }\" }\ndata = { text = \"hi\" }\n";
+
+    let (fx, set) = ok_with(src, &[]);
+
+    assert_eq!(set.files(), expected_files(&fx, &[]));
+}
+
+#[test]
+fn load_applies_typed_inline_values() {
+    let src = "\
+[a]
+signature = { text = \"needle\" }
+data = { u32 = 0x01020304 }
+
+[b]
+signature = { u32 = \"0x78563412\" }
+data = { text = \"hi\" }
+
+[c]
+signature = { hex = \"aa bb\" }
+data = { u64 = \"0x0102030405060708\" }
+
+[d]
+signature = { regex = \"ab+c\" }
+data = { hex = \"ff\" }
+";
+
+    let (_fx, set) = ok_with(src, &[]);
+
+    assert_eq!(
+        data_of(&set),
+        [
+            vec![0x04, 0x03, 0x02, 0x01],
+            b"hi".to_vec(),
+            vec![0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
+            vec![0xff],
+        ]
+    );
+    let found = hits(&set.scopes()[0], b"needle \x12\x34\x56\x78 \xaa\xbb abbc");
+    assert_eq!(found["p0"], vec![0..6]);
+    assert_eq!(found["p1"], vec![7..11]);
+    assert_eq!(found["p2"], vec![12..14]);
+    assert_eq!(found["p3"], vec![15..19]);
+}
+
+#[test]
+fn load_cuts_the_only_rule_of_a_rule_file() {
+    for literal in ["\"@one.yar\"", "{ file = \"one.yar\" }"] {
+        let src = patch_using("signature", literal);
+
+        let (_fx, set) = ok_with(&src, &[("one.yar", ONE.as_bytes())]);
+
+        assert_eq!(set.patches()[0].variants[0].rule, "p0", "{literal}");
+        let found = hits(&set.scopes()[0], &[0x00, 0x01, 0x02, 0x00]);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["p0"], "{literal}");
+        assert_eq!(found["p0"], vec![1..3], "{literal}");
+    }
+}
+
+#[test]
+fn load_cuts_the_named_rule_of_a_rule_file() {
+    for literal in ["\"@rules.yar::two\"", "{ file = \"rules.yar::two\" }"] {
+        let src = patch_using("signature", literal);
+        let both = format!("{ONE}{TWO}");
+
+        let (_fx, set) = ok_with(&src, &[("rules.yar", both.as_bytes())]);
+
+        let found = hits(&set.scopes()[0], &[0x01, 0x02, 0x03, 0x04]);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["p0"], "{literal}");
+        assert_eq!(found["p0"], vec![2..4], "{literal}");
+    }
+}
+
+#[test]
+fn load_splits_the_rule_name_at_the_last_double_colon() {
+    let src = patch_using("signature", "\"@sub/rules.yar::two\"");
+    let both = format!("{ONE}{TWO}");
+
+    let (_fx, set) = ok_with(&src, &[("sub/rules.yar", both.as_bytes())]);
+
+    let found = hits(&set.scopes()[0], &[0x03, 0x04]);
+    assert_eq!(found["p0"], vec![0..2]);
+}
+
+#[test]
+fn load_keeps_the_condition_of_a_cut_rule() {
+    let yar = "rule counted { strings: $a = { 07 } condition: #a == 2 }\n";
+    let (_fx, set) = ok_with(
+        &patch_using("signature", "\"@counted.yar\""),
+        &[("counted.yar", yar.as_bytes())],
+    );
+
+    assert!(hits(&set.scopes()[0], &[0x07]).is_empty());
+    assert_eq!(hits(&set.scopes()[0], &[0x07, 0x00, 0x07])["p0"].len(), 2);
+}
+
+#[test]
+fn load_accepts_any_pattern_kind_in_a_rule_file() {
+    let yar = "\
+// header
+rule hex { strings: $a = { 48 ?? 89 } condition: $a }
+rule text { strings: $a = \"needle\" condition: $a }
+rule regex { strings: $a = /ab+c/ condition: $a }
+";
+    let data = b"\x48\x00\x89 needle abbc";
+    for (name, expected) in [("hex", 0..3), ("text", 4..10), ("regex", 11..15)] {
+        let src = patch_using("signature", &format!("\"@all.yar::{name}\""));
+
+        let (_fx, set) = ok_with(&src, &[("all.yar", yar.as_bytes())]);
+
+        assert_eq!(hits(&set.scopes()[0], data)["p0"], vec![expected], "{name}");
+    }
+}
+
+#[test]
+fn load_gives_each_reference_to_a_rule_file_its_own_rule() {
+    let src = "\
+[a]
+signature = \"@r.yar::one\"
+data = \"aa\"
+
+[b]
+signature = \"@r.yar::two\"
+data = \"bb\"
+
+[c]
+signature = \"@r.yar::one\"
+data = \"cc\"
+
+[d]
+signature = \"05\"
+data = \"dd\"
+";
+    let both = format!("{ONE}{TWO}");
+
+    let (_fx, set) = ok_with(src, &[("r.yar", both.as_bytes())]);
+
+    let idents: Vec<_> = set
+        .patches()
+        .iter()
+        .map(|p| p.variants[0].rule.as_str())
+        .collect();
+    assert_eq!(idents, ["p0", "p1", "p2", "p3"]);
+    assert_eq!(set.scopes().len(), 1);
+    let found = hits(&set.scopes()[0], &[0x01, 0x02, 0x03, 0x04, 0x05]);
+    assert_eq!(found["p0"], vec![0..2]);
+    assert_eq!(found["p1"], vec![2..4]);
+    assert_eq!(found["p2"], vec![0..2]);
+    assert_eq!(found["p3"], vec![4..5]);
+}
+
+#[test]
+fn load_compiles_a_rule_file_in_every_scope_that_uses_it() {
+    let src = "\
+[a]
+arch = \"arm64\"
+signature = \"@r.yar::one\"
+data = \"aa\"
+
+[b]
+signature = \"@r.yar::two\"
+data = \"bb\"
+
+[c]
+arch = \"arm64\"
+signature = \"@r.yar::two\"
+data = \"cc\"
+";
+    let both = format!("{ONE}{TWO}");
+
+    let (fx, set) = ok_with(src, &[("r.yar", both.as_bytes())]);
+
+    assert_eq!(set.scopes().len(), 2);
+    let arm = hits(&set.scopes()[0], &[0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(arm["p0"], vec![0..2]);
+    assert_eq!(arm["p1"], vec![2..4]);
+    let any = hits(&set.scopes()[1], &[0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(any.keys().collect::<Vec<_>>(), ["p0"]);
+    assert_eq!(any["p0"], vec![2..4]);
+    assert_eq!(set.files(), expected_files(&fx, &["r.yar"]));
+}
+
+#[test]
+fn load_mixes_pattern_file_and_inline_rule_signatures_in_one_scope() {
+    let src = "\
+[a]
+signature = \"11 12\"
+data = \"aa\"
+
+[b]
+signature = \"@one.yar\"
+data = \"bb\"
+
+[c]
+signature = { rule = \"rule anything { strings: $a = \\\"hi\\\" condition: $a }\" }
+data = \"cc\"
+
+[d]
+signature = { text = \"yo\" }
+data = \"dd\"
+";
+
+    let (_fx, set) = ok_with(src, &[("one.yar", ONE.as_bytes())]);
+
+    assert_eq!(set.scopes().len(), 1);
+    let found = hits(&set.scopes()[0], b"\x11\x12\x01\x02 hi yo");
+    assert_eq!(found["p0"], vec![0..2]);
+    assert_eq!(found["p1"], vec![2..4]);
+    assert_eq!(found["p2"], vec![5..7]);
+    assert_eq!(found["p3"], vec![8..10]);
+}
+
+#[test]
+fn load_cuts_an_inline_rule_whatever_its_name() {
+    let cases = [
+        "{ rule = \"rule x { strings: $a = { 0a 0b } condition: $a }\" }",
+        "{ rule = '''\nrule other_name {\n  strings: $a = { 0a 0b }\n  condition: $a\n}\n''' }",
+        "{ rule = \"// note\\nrule _x1 { strings: $a = { 0a 0b } condition: $a }\\n\" }",
+    ];
+    for literal in cases {
+        let src = patch_using("signature", literal);
+
+        let (_fx, set) = ok_with(&src, &[]);
+
+        assert_eq!(set.patches()[0].variants[0].rule, "p0", "{literal}");
+        let found = hits(&set.scopes()[0], &[0x00, 0x0a, 0x0b]);
+        assert_eq!(found["p0"], vec![1..3], "{literal}");
+    }
+}
+
+#[test]
+fn load_reports_a_rule_file_that_cannot_be_cut_at_the_signature_value() {
+    let both = format!("{ONE}{TWO}");
+    let cases: [(&str, &str, &str); 7] = [
+        ("", "\"@f.yar\"", "no rule found"),
+        ("// only a comment\n", "\"@f.yar\"", "no rule found"),
+        ("  \n\t\n", "{ file = \"f.yar\" }", "no rule found"),
+        (&both, "\"@f.yar\"", "found 2 rules, expected one"),
+        (ONE, "\"@f.yar::nope\"", "no rule `nope`"),
+        (ONE, "{ file = \"f.yar::nope\" }", "no rule `nope`"),
+        ("// nothing\n", "\"@f.yar::one\"", "no rule `one`"),
+    ];
+    for (contents, literal, message) in cases {
+        let src = patch_using("signature", literal);
+
+        let (fx, diagnostics) = err_with(&src, &[("f.yar", contents.as_bytes())]);
+
+        assert_eq!(diagnostics.len(), 1, "{literal}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        assert_eq!(diagnostics[0].message, message, "{contents:?} {literal}");
+    }
+}
+
+#[test]
+fn load_reports_a_rejected_rule_at_its_identifier_in_the_rule_file() {
+    let cases = [
+        (
+            "global rule gate { strings: $a = { 01 } condition: $a }",
+            "gate",
+            "`global` rules are not supported",
+        ),
+        (
+            "private rule hidden { strings: $a = { 01 } condition: $a }",
+            "hidden",
+            "`private` rules are not supported: they never report a match",
+        ),
+        (
+            "rule empty { condition: true }",
+            "empty",
+            "a rule must have exactly one pattern, found 0",
+        ),
+        (
+            "rule many { strings: $a = { 01 } $b = { 02 } condition: $a }",
+            "many",
+            "a rule must have exactly one pattern, found 2",
+        ),
+    ];
+    for (rule, ident, message) in cases {
+        let yar = format!("// header\n\n{rule}\n");
+        let src = patch_using("signature", "\"@f.yar\"");
+
+        let (fx, diagnostics) = err_with(&src, &[("f.yar", yar.as_bytes())]);
+
+        assert_eq!(diagnostics.len(), 1, "{rule}: {diagnostics:?}");
+        let (line, column) = at_fragment(&yar, ident);
+        assert_eq!(line, 3);
+        assert_located(&diagnostics[0], &dir(&fx).join("f.yar"), line, &[column]);
+        assert_eq!(diagnostics[0].message, message, "{rule}");
+    }
+}
+
+#[test]
+fn load_reports_a_syntax_error_at_its_place_in_the_rule_file() {
+    let yar = "// one\nrule ok { strings: $a = { 01 } condition: $a }\n\nrule bad {\n  strings: $a = {4}\n  condition: $a\n}\n";
+    let src = patch_using("signature", "\"@f.yar::ok\"");
+
+    let (fx, diagnostics) = err_with(&src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let (line, column) = at_fragment(yar, "{4}");
+    assert_located(
+        &diagnostics[0],
+        &dir(&fx).join("f.yar"),
+        line,
+        &[column + 1],
+    );
+    assert_eq!(diagnostics[0].message, "expecting BYTE or `(`, found `4`");
+}
+
+#[test]
+fn load_reports_the_errors_of_a_rule_file_once_however_often_it_is_named() {
+    let yar = "rule ok { strings: $a = { 01 } condition: $a }\nrule bad { strings: $a = {4} condition: $a }\n";
+    let src = "\
+[a]
+signature = \"@f.yar::ok\"
+data = \"01\"
+
+[b]
+signature = \"@f.yar::bad\"
+data = \"01\"
+
+[c]
+signature = { file = \"f.yar::ok\" }
+data = \"01\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let found = diagnostics[0].location.as_ref().expect("a location");
+    assert_eq!(found.path, dir(&fx).join("f.yar"));
+    assert_eq!(found.line, 2);
+}
+
+#[test]
+fn load_reports_imports_includes_and_syntax_errors_of_a_rule_file_in_order() {
+    let yar = "import \"pe\"\ninclude \"other.yar\"\nrule ok { strings: $a = { 01 } condition: $a }\nrule bad { strings: $a = {4} condition: $a }\n";
+    let src = patch_using("signature", "\"@f.yar::ok\"");
+
+    let (fx, diagnostics) = err_with(&src, &[("f.yar", yar.as_bytes())]);
+
+    let yar_path = dir(&fx).join("f.yar");
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    assert_located(&diagnostics[0], &yar_path, 1, &[1]);
+    assert_eq!(
+        diagnostics[0].message,
+        "`import` is not supported: no YARA modules are available"
+    );
+    assert_located(&diagnostics[1], &yar_path, 2, &[1]);
+    assert_eq!(
+        diagnostics[1].message,
+        "`include` is not supported in rule files"
+    );
+    assert_eq!(diagnostics[2].location.as_ref().unwrap().line, 4);
+}
+
+#[test]
+fn load_counts_rule_file_lines_across_crlf_and_columns_in_characters() {
+    let yar =
+        "// caf\u{e9}\r\nrule a { strings: $a = \"\u{e9}\u{e9}\" $b = {4} condition: $a }\r\n";
+    let src = patch_using("signature", "\"@f.yar\"");
+
+    let (fx, diagnostics) = err_with(&src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let (line, column) = at_fragment(yar, "{4}");
+    assert_eq!(line, 2);
+    assert_located(
+        &diagnostics[0],
+        &dir(&fx).join("f.yar"),
+        line,
+        &[column + 1],
+    );
+}
+
+#[test]
+fn load_places_an_unknown_identifier_of_a_cut_rule_in_the_rule_file() {
+    let yar = "rule helper { strings: $a = { 02 } condition: $a }\n\nrule main { strings: $a = { 01 } condition: $a and helper }\n";
+    let src = "\
+[a]
+signature = \"@f.yar::main\"
+data = \"01\"
+
+[b]
+signature = \"@f.yar::main\"
+data = \"02\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let (line, column) = position(yar, yar.rfind("helper").unwrap());
+    assert_located(&diagnostics[0], &dir(&fx).join("f.yar"), line, &[column]);
+    assert_eq!(
+        diagnostics[0].message,
+        "unknown identifier `helper`: this identifier has not been declared"
+    );
+}
+
+#[test]
+fn load_sorts_the_errors_of_one_rule_file_by_line() {
+    let yar = "rule early { strings: $a = { 01 } condition: $a and x2 }\n\n\nrule late { strings: $a = { 02 } condition: $a and x1 }\n";
+    let src = "\
+[a]
+signature = \"@f.yar::late\"
+data = \"01\"
+
+[b]
+signature = \"@f.yar::early\"
+data = \"02\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    let yar_path = dir(&fx).join("f.yar");
+    assert_located(
+        &diagnostics[0],
+        &yar_path,
+        1,
+        &[position(yar, yar.find("x2").unwrap()).1],
+    );
+    assert_located(
+        &diagnostics[1],
+        &yar_path,
+        4,
+        &[position(yar, yar.find("x1").unwrap()).1],
+    );
+}
+
+#[test]
+fn load_reports_a_rule_error_of_a_file_next_to_a_pattern_error() {
+    let src = "\
+[a]
+signature = \"4\"
+data = \"01\"
+
+[b]
+signature = \"@f.yar\"
+data = \"02\"
+";
+    let yar = "rule r { strings: $a = { 01 } condition: $a and nope }\n";
+
+    let (fx, diagnostics) = err_with(src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_located(&diagnostics[0], &fx.root, 2, &[13, 14]);
+    assert_located(
+        &diagnostics[1],
+        &dir(&fx).join("f.yar"),
+        1,
+        &[yar.find("nope").unwrap() + 1],
+    );
+}
+
+#[test]
+fn load_reports_a_syntax_error_of_an_inline_rule_inside_the_string() {
+    let src = patch_using(
+        "signature",
+        "{ rule = \"rule r { strings: $a = {4} condition: $a }\" }",
+    );
+
+    let (fx, diagnostics) = err_with(&src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let (line, column) = at_fragment(&src, "{4}");
+    assert_at(&diagnostics[0], &fx.root, (line, column + 1));
+    assert_eq!(diagnostics[0].message, "expecting BYTE or `(`, found `4`");
+}
+
+#[test]
+fn load_reports_an_unknown_identifier_of_a_multi_line_inline_rule_at_its_line() {
+    let src = "[p]\nsignature = { rule = '''\nrule r {\n  strings: $a = { 01 }\n  condition: $a and nope\n}\n''' }\ndata = \"02\"\n";
+
+    let (fx, diagnostics) = err_with(src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, at_fragment(src, "nope"));
+    assert_eq!(
+        diagnostics[0].message,
+        "unknown identifier `nope`: this identifier has not been declared"
+    );
+}
+
+#[test]
+fn load_reports_a_rejected_inline_rule_at_its_identifier_in_the_string() {
+    let src = patch_using(
+        "signature",
+        "{ rule = \"global rule gate { strings: $a = { 01 } condition: $a }\" }",
+    );
+
+    let (fx, diagnostics) = err_with(&src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "gate"));
+    assert_eq!(diagnostics[0].message, "`global` rules are not supported");
+}
+
+#[test]
+fn load_reports_an_inline_rule_with_escapes_at_the_start_of_the_string() {
+    let src = patch_using(
+        "signature",
+        "{ rule = \"rule r {\\n strings: $a = {4}\\n condition: $a }\" }",
+    );
+
+    let (fx, diagnostics) = err_with(&src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "\"rule"));
+}
+
+#[test]
+fn load_reports_an_inline_rule_that_cannot_be_cut_at_the_value() {
+    let cases = [
+        ("// nothing", "no rule found"),
+        (
+            "rule a { strings: $a = { 01 } condition: $a } rule b { strings: $a = { 02 } condition: $a }",
+            "found 2 rules, expected one",
+        ),
+    ];
+    for (text, message) in cases {
+        let src = patch_using("signature", &format!("{{ rule = \"{text}\" }}"));
+
+        let (fx, diagnostics) = err_with(&src, &[]);
+
+        assert_eq!(diagnostics.len(), 1, "{text:?}: {diagnostics:?}");
+        let string = at_fragment(&src, "\"").1;
+        assert_located(&diagnostics[0], &fx.root, 2, &[string]);
+        assert_eq!(diagnostics[0].message, message, "{text:?}");
+    }
+}
+
+#[test]
+fn load_reports_a_file_that_cannot_be_read_at_its_value() {
+    let cases = [
+        ("signature", "\"@missing.yar\"", "missing.yar"),
+        (
+            "signature",
+            "{ file = \"missing.yar::one\" }",
+            "missing.yar",
+        ),
+        ("data", "\"@missing.bin\"", "missing.bin"),
+        ("data", "{ file = \"missing.bin\" }", "missing.bin"),
+        ("asm", "\"@missing.s\"", "missing.s"),
+        ("asm", "{ file = \"missing.s\" }", "missing.s"),
+    ];
+    for (key, literal, rel) in cases {
+        let src = patch_using(key, literal);
+
+        let (fx, diagnostics) = err_with(&src, &[]);
+
+        assert_eq!(diagnostics.len(), 1, "{literal}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        let path = dir(&fx).join(rel);
+        let io = fs::read(&path).unwrap_err();
+        assert_eq!(
+            diagnostics[0].message,
+            format!("cannot read `{}`: {io}", path.display()),
+            "{literal}"
+        );
+    }
+}
+
+#[test]
+fn load_reports_a_directory_named_as_a_file() {
+    for key in ["signature", "data", "asm"] {
+        let src = patch_using(key, "\"@sub\"");
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let root = tmp.path().join(FILE_NAME);
+        fs::write(&root, &src).expect("write the root file");
+        fs::create_dir(tmp.path().join("sub")).expect("create the dir");
+
+        let Err(diagnostics) = PatchSet::load(&root) else {
+            panic!("{key}: expected diagnostics");
+        };
+
+        assert_eq!(diagnostics.len(), 1, "{key}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &root, at_fragment(&src, "\"@sub\""));
+        let path = tmp.path().join("sub");
+        assert!(
+            diagnostics[0]
+                .message
+                .starts_with(&format!("cannot read `{}`: ", path.display())),
+            "{key}: {}",
+            diagnostics[0].message
+        );
+    }
+}
+
+#[test]
+fn load_reports_a_missing_base_dir_as_a_read_error() {
+    let src = format!("data = \"nodir\"\n{}", patch_using("data", "\"@x.bin\""));
+
+    let (fx, diagnostics) = err_with(&src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "\"@x.bin\""));
+    let path = dir(&fx).join("nodir").join("x.bin");
+    assert_eq!(
+        diagnostics[0].message,
+        format!(
+            "cannot read `{}`: {}",
+            path.display(),
+            fs::read(&path).unwrap_err()
+        )
+    );
+}
+
+#[test]
+fn load_reports_an_empty_data_file_at_its_value() {
+    for literal in ["\"@empty.bin\"", "{ file = \"empty.bin\" }"] {
+        let src = patch_using("data", literal);
+
+        let (fx, diagnostics) = err_with(&src, &[("empty.bin", b"")]);
+
+        assert_eq!(diagnostics.len(), 1, "{literal}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        assert_eq!(
+            diagnostics[0].message,
+            format!("`{}` is empty", dir(&fx).join("empty.bin").display())
+        );
+    }
+}
+
+#[test]
+fn load_reports_a_text_file_that_is_not_utf8_at_its_value() {
+    for (key, literal, rel) in [
+        ("signature", "\"@bad.yar\"", "bad.yar"),
+        ("signature", "{ file = \"bad.yar\" }", "bad.yar"),
+        ("asm", "\"@bad.s\"", "bad.s"),
+        ("asm", "{ file = \"bad.s\" }", "bad.s"),
+    ] {
+        let src = patch_using(key, literal);
+
+        let (fx, diagnostics) = err_with(&src, &[(rel, &NOT_UTF8[..])]);
+
+        assert_eq!(diagnostics.len(), 1, "{literal}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        assert_eq!(
+            diagnostics[0].message,
+            format!("`{}` is not UTF-8", dir(&fx).join(rel).display())
+        );
+    }
+}
+
+#[test]
+fn load_reports_every_unreadable_file_in_source_order() {
+    let src = "\
+[a]
+signature = \"@missing.yar\"
+data = \"01\"
+
+[b]
+signature = \"4\"
+data = \"@missing.bin\"
+
+[c]
+arch = \"arm64\"
+signature = \"01\"
+asm = \"@missing.s\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[]);
+
+    assert_eq!(diagnostics.len(), 4, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (2, 13));
+    assert_located(&diagnostics[1], &fx.root, 6, &[13, 14]);
+    assert_at(&diagnostics[2], &fx.root, (7, 8));
+    assert_at(&diagnostics[3], &fx.root, (12, 7));
+    assert!(diagnostics[0].message.starts_with("cannot read `"));
+    assert!(diagnostics[2].message.starts_with("cannot read `"));
+    assert!(diagnostics[3].message.starts_with("cannot read `"));
+}
+
+#[test]
+fn load_does_not_read_files_while_config_errors_remain() {
+    let src = "[a]\nsignature = \"01\"\ndata = \"@missing.bin\"\n\n[b]\nsignature = \"01\"\n";
+
+    let (fx, diagnostics) = err_with(src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (5, 2));
+    assert_eq!(diagnostics[0].message, "missing `data` or `asm`");
+}
+
+#[test]
+fn load_assembles_an_asm_file() {
+    let cases = [
+        ("arm64", "mov w0, #1\nret\n", ARM64_MOV_RET.as_slice()),
+        ("arm64e", "mov w0, #1\nret\n", ARM64_MOV_RET.as_slice()),
+        ("x86_64", "mov eax, 1\nret\n", X86_64_MOV_RET.as_slice()),
+        ("x86_64h", "mov eax, 1\nret", X86_64_MOV_RET.as_slice()),
+    ];
+    for (arch, code, expected) in cases {
+        for literal in ["\"@code.s\"", "{ file = \"code.s\" }"] {
+            let src = format!("[p]\narch = \"{arch}\"\nsignature = \"01\"\nasm = {literal}\n");
+
+            let (fx, set) = ok_with(&src, &[("code.s", code.as_bytes())]);
+
+            assert_eq!(data_of(&set), [expected.to_vec()], "{arch} {literal}");
+            assert_eq!(set.files(), expected_files(&fx, &["code.s"]), "{arch}");
+        }
+    }
+}
+
+#[test]
+fn load_assembles_an_att_syntax_file() {
+    let src = "[p]\narch = \"x86_64\"\nsignature = \"01\"\nasm = \"@att.s\"\n";
+
+    let (_fx, set) = ok_with(src, &[("att.s", b".att_syntax\nmovl $1, %eax\nret\n")]);
+
+    assert_eq!(data_of(&set), [X86_64_MOV_RET.to_vec()]);
+}
+
+#[test]
+fn load_resolves_asm_files_against_the_data_setting() {
+    let cases = [
+        ("", "code.s"),
+        ("data = \"stubs\"\n", "stubs/code.s"),
+        ("rules = \"elsewhere\"\n", "code.s"),
+    ];
+    for (settings, rel) in cases {
+        let src = format!("{settings}{}", patch_using("asm", "\"@code.s\""));
+
+        let (fx, set) = ok_with(&src, &[(rel, b"mov w0, #1\nret\n")]);
+
+        assert_eq!(data_of(&set), [ARM64_MOV_RET.to_vec()], "{settings:?}");
+        assert_eq!(set.files(), expected_files(&fx, &[rel]), "{settings:?}");
+    }
+}
+
+#[test]
+fn load_gives_each_patch_naming_one_asm_file_its_own_bytes_per_isa() {
+    let src = "\
+[a]
+arch = \"arm64\"
+signature = \"01\"
+asm = \"@arm.s\"
+
+[b]
+arch = \"x86_64\"
+signature = \"02\"
+asm = \"@x86.s\"
+
+[c]
+arch = \"arm64\"
+signature = \"03\"
+asm = \"@arm.s\"
+
+[d]
+arch = \"arm64\"
+signature = \"04\"
+asm = \"mov w0, #1\\nret\"
+";
+
+    let (fx, set) = ok_with(
+        src,
+        &[
+            ("arm.s", b"mov w0, #1\nret\n"),
+            ("x86.s", b"mov eax, 1\nret\n"),
+        ],
+    );
+
+    assert_eq!(
+        data_of(&set),
+        [
+            ARM64_MOV_RET.to_vec(),
+            X86_64_MOV_RET.to_vec(),
+            ARM64_MOV_RET.to_vec(),
+            ARM64_MOV_RET.to_vec(),
+        ]
+    );
+    assert_eq!(set.files(), expected_files(&fx, &["arm.s", "x86.s"]));
+}
+
+#[test]
+fn load_reports_an_asm_syntax_error_at_its_line_and_column_in_the_file() {
+    let cases = [
+        (
+            "arm64",
+            "nop\n  bogus x0\n",
+            (2, 3),
+            "unrecognized instruction mnemonic",
+        ),
+        (
+            "arm64",
+            "bogus x0",
+            (1, 1),
+            "unrecognized instruction mnemonic",
+        ),
+        (
+            "arm64",
+            "// c\r\nnop\r\n\r\nbogus x0\r\n",
+            (4, 1),
+            "unrecognized instruction mnemonic",
+        ),
+        (
+            "x86_64",
+            "  bogus eax\n",
+            (1, 3),
+            "invalid instruction mnemonic 'bogus'",
+        ),
+    ];
+    for (arch, code, place, message) in cases {
+        for literal in ["\"@code.s\"", "{ file = \"code.s\" }"] {
+            let src = format!("[p]\narch = \"{arch}\"\nsignature = \"01\"\nasm = {literal}\n");
+
+            let (fx, diagnostics) = err_with(&src, &[("code.s", code.as_bytes())]);
+
+            assert_eq!(diagnostics.len(), 1, "{code:?}: {diagnostics:?}");
+            assert_at(&diagnostics[0], &dir(&fx).join("code.s"), place);
+            assert_eq!(diagnostics[0].message, message, "{code:?}");
+        }
+    }
+}
+
+#[test]
+fn load_reports_every_syntax_error_of_an_asm_file() {
+    let src = patch_using("asm", "\"@code.s\"");
+
+    let (fx, diagnostics) = err_with(&src, &[("code.s", b"bogus x0\nnop\nbogus x1\n")]);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &dir(&fx).join("code.s"), (1, 1));
+    assert_at(&diagnostics[1], &dir(&fx).join("code.s"), (3, 1));
+}
+
+#[test]
+fn load_reports_an_asm_file_error_once_however_often_it_is_named() {
+    let src = "\
+[a]
+arch = \"arm64\"
+signature = \"01\"
+asm = \"@code.s\"
+
+[b]
+arch = \"arm64\"
+signature = \"02\"
+asm = { file = \"code.s\" }
+";
+
+    let (fx, diagnostics) = err_with(src, &[("code.s", b"nop\nbogus x0\n")]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &dir(&fx).join("code.s"), (2, 1));
+}
+
+#[test]
+fn load_reports_other_asm_file_errors_at_the_toml_value() {
+    let cases = [
+        ("arm64", "bl external_fn\n", OUTSIDE),
+        ("x86_64", "  \n\n", NO_BYTES),
+        ("arm64", "ret\n.text\n", LEAVES),
+    ];
+    for (arch, code, message) in cases {
+        let src = format!("[p]\narch = \"{arch}\"\nsignature = \"01\"\nasm = \"@code.s\"\n");
+
+        let (fx, diagnostics) = err_with(&src, &[("code.s", code.as_bytes())]);
+
+        assert_eq!(diagnostics.len(), 1, "{code:?}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "\"@code.s\""));
+        assert_eq!(diagnostics[0].message, message, "{code:?}");
+    }
+}
+
+#[test]
+fn load_blames_the_patch_whose_asm_file_failed() {
+    let src = "\
+[a]
+arch = \"arm64\"
+signature = \"01\"
+asm = \"@good.s\"
+
+[b]
+arch = \"arm64\"
+signature = \"02\"
+asm = \"@bad.s\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[("good.s", b"ret\n"), ("bad.s", b"bl external_fn\n")]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (9, 7));
+}
+
+#[test]
+fn load_sorts_diagnostics_by_file_then_line_then_column() {
+    let src = "\
+rules = \"rules\"
+data = \"stubs\"
+
+[a]
+signature = \"@a.yar\"
+data = \"01\"
+
+[b]
+arch = \"arm64\"
+signature = \"@b.yar\"
+asm = \"@b.s\"
+
+[c]
+signature = \"4\"
+data = \"@missing.bin\"
+";
+    let a_yar = "rule a {\n  strings: $a = {4}\n  condition: $a\n}\n";
+    let b_yar = "rule b {\n  strings: $a = { 01 }\n  condition: $a and nope\n}\n";
+    let b_s = "nop\n  bogus x0\n";
+
+    let (fx, diagnostics) = err_with(
+        src,
+        &[
+            ("rules/a.yar", a_yar.as_bytes()),
+            ("rules/b.yar", b_yar.as_bytes()),
+            ("stubs/b.s", b_s.as_bytes()),
+        ],
+    );
+
+    assert_eq!(diagnostics.len(), 5, "{diagnostics:#?}");
+    assert_located(&diagnostics[0], &fx.root, 14, &[13, 14]);
+    assert_at(&diagnostics[1], &fx.root, (15, 8));
+    assert!(diagnostics[1].message.starts_with("cannot read `"));
+    assert_at(&diagnostics[2], &dir(&fx).join("rules/a.yar"), (2, 18));
+    assert_at(&diagnostics[3], &dir(&fx).join("rules/b.yar"), (3, 21));
+    assert_at(&diagnostics[4], &dir(&fx).join("stubs/b.s"), (2, 3));
+}
+
+#[test]
+fn load_reports_a_file_rule_error_even_when_the_asm_is_fine() {
+    let src = "\
+[a]
+arch = \"arm64\"
+signature = \"@f.yar\"
+asm = \"@code.s\"
+";
+
+    let (fx, diagnostics) = err_with(
+        src,
+        &[
+            (
+                "f.yar",
+                b"rule r { strings: $a = { 01 } condition: $a and nope }\n",
+            ),
+            ("code.s", b"ret\n"),
+        ],
+    );
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].location.as_ref().unwrap().path,
+        dir(&fx).join("f.yar")
+    );
+}
+
+#[test]
+fn load_reports_a_missing_file_once_at_its_first_reference() {
+    let cases = [
+        ("data", "\"@missing.bin\"", "missing.bin"),
+        ("signature", "\"@missing.yar\"", "missing.yar"),
+        ("asm", "\"@missing.s\"", "missing.s"),
+    ];
+    for (key, literal, rel) in cases {
+        let one = patch_using(key, literal);
+        let src = format!(
+            "{one}\n{}\n{}",
+            one.replace("[p]", "[q]"),
+            one.replace("[p]", "[r]")
+        );
+
+        let (fx, diagnostics) = err_with(&src, &[]);
+
+        assert_eq!(diagnostics.len(), 1, "{key}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        let path = dir(&fx).join(rel);
+        assert_eq!(
+            diagnostics[0].message,
+            format!(
+                "cannot read `{}`: {}",
+                path.display(),
+                fs::read(&path).unwrap_err()
+            ),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn load_reports_an_empty_or_blank_asm_file_as_no_bytes_at_the_value() {
+    for code in ["", "  ", "\n\n", " \t\n"] {
+        let src = patch_using("asm", "\"@code.s\"");
+
+        let (fx, diagnostics) = err_with(&src, &[("code.s", code.as_bytes())]);
+
+        assert_eq!(diagnostics.len(), 1, "{code:?}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "\"@code.s\""));
+        assert_eq!(diagnostics[0].message, NO_BYTES, "{code:?}");
+    }
+}
+
+#[test]
+fn load_sorts_the_files_in_the_order_they_are_first_named_not_by_name() {
+    let src = "\
+[a]
+signature = \"@z.yar\"
+data = \"@z.bin\"
+
+[b]
+signature = \"@a.yar\"
+data = \"@a.bin\"
+";
+
+    let (fx, diagnostics) = err_with(
+        src,
+        &[
+            (
+                "z.yar",
+                b"rule z { strings: $a = { 01 } condition: $a and nope }\n",
+            ),
+            (
+                "a.yar",
+                b"\n\nrule a { strings: $a = { 02 } condition: $a and nope }\n",
+            ),
+            ("z.bin", b""),
+            ("a.bin", b""),
+        ],
+    );
+
+    let places: Vec<_> = diagnostics
+        .iter()
+        .map(|d| {
+            let l = d.location.as_ref().expect("a location");
+            (l.path.clone(), l.line)
+        })
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (fx.root.clone(), 3),
+            (fx.root.clone(), 7),
+            (dir(&fx).join("z.yar"), 1),
+            (dir(&fx).join("a.yar"), 3),
+        ]
     );
 }

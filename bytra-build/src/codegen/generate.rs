@@ -4,7 +4,7 @@ use log::trace;
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 
-use super::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
+use super::{Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant};
 use crate::error::{NameError, NameErrorKind};
 
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
@@ -128,12 +128,14 @@ fn select(select: &Select) -> TokenStream {
 fn area(area: &Area) -> TokenStream {
     match area {
         Area::Whole => quote!(::bytra::__private::Area::Whole),
-        Area::Segments(segments) => {
-            quote!(::bytra::__private::Area::Segments(&[#(#segments),*]))
-        }
-        Area::Sections(sections) => {
-            let pairs = sections.iter().map(|(seg, sect)| quote!((#seg, #sect)));
-            quote!(::bytra::__private::Area::Sections(&[#(#pairs),*]))
+        Area::Places(places) => {
+            let places = places.iter().map(|place| match place {
+                Place::Segment(name) => quote!(::bytra::__private::Place::Segment(#name)),
+                Place::Section(segment, section) => {
+                    quote!(::bytra::__private::Place::Section(#segment, #section))
+                }
+            });
+            quote!(::bytra::__private::Area::Places(&[#(#places),*]))
         }
     }
 }

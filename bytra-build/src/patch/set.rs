@@ -1,17 +1,18 @@
 use std::{
     fs,
-    ops::Range,
     path::{Path, PathBuf},
 };
 
 use log::{debug, trace};
 
+use super::content::{self, AsmStub};
+use super::failures::{Failures, at};
+use super::files::Files;
+use super::place::{Places, locate};
+use super::signature::{self, RuleSource, Yars};
 use super::{Patch, Scope, Variant};
-use crate::asm::{self, Isa};
-use crate::config;
-use crate::diagnostic::{Diagnostic, Location};
-use crate::error::{AsmError, AsmErrorKind};
-use crate::rules::{self, Rule};
+use crate::config::{self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value};
+use crate::diagnostic::Diagnostic;
 
 pub(crate) struct PatchSet {
     patches: Vec<Patch>,
@@ -19,196 +20,43 @@ pub(crate) struct PatchSet {
     files: Vec<PathBuf>,
 }
 
-struct RuleSource {
-    ident: String,
-    pattern: String,
-    span: Range<usize>,
-}
+type FileIndices = (Option<usize>, Option<usize>);
 
-struct AsmStub {
-    patch: usize,
-    isa: Isa,
-    text: String,
-    span: Range<usize>,
+struct Build<'a> {
+    places: Places<'a>,
+    failures: Failures,
+    yars: Yars<'a>,
+    scopes: Vec<Scope>,
+    sources: Vec<Vec<RuleSource>>,
+    patches: Vec<Patch>,
+    stubs: Vec<AsmStub>,
 }
 
 impl PatchSet {
     pub(crate) fn load(root: &Path) -> Result<Self, Vec<Diagnostic>> {
-        let source = fs::read_to_string(root).map_err(|error| {
-            vec![Diagnostic {
-                location: None,
-                message: format!("{}: {error}", root.display()),
-            }]
-        })?;
-        let located = |span: &Range<usize>, message: String| Diagnostic {
-            location: Some(locate(root, &source, span.start)),
-            message,
-        };
+        let source = read_root(root)?;
+        let config = parse_config(root, &source)?;
 
-        let config = config::parse(&source).map_err(|errors| {
-            errors
-                .iter()
-                .map(|error| located(&error.span, error.to_string()))
-                .collect::<Vec<_>>()
-        })?;
+        let (files, reads) = read_files(root, &config);
+        let places = Places {
+            root,
+            source: &source,
+            files: &files,
+        };
+        let mut build = Build::new(places, &reads);
 
         debug!("loaded {} patches", config.patches.len());
-        let mut scopes: Vec<Scope> = Vec::new();
-        let mut sources: Vec<Vec<RuleSource>> = Vec::new();
-        let mut patches = Vec::with_capacity(config.patches.len());
-        let mut stubs: Vec<AsmStub> = Vec::new();
-        for def in config.patches {
-            trace!(
-                "patch {}: arch {:?}, area {:?}, locator signature",
-                def.name.value, def.arch, def.area
-            );
-            let scope = match scopes
-                .iter()
-                .position(|s| s.arch == def.arch && s.area == def.area)
-            {
-                Some(index) => index,
-                None => {
-                    scopes.push(Scope {
-                        arch: def.arch,
-                        area: def.area,
-                        rules: Vec::new(),
-                    });
-                    sources.push(Vec::new());
-                    scopes.len() - 1
-                }
-            };
-            let ident = format!("p{}", sources[scope].len());
-            sources[scope].push(RuleSource {
-                ident: ident.clone(),
-                pattern: def.signature.value,
-                span: def.signature.span,
-            });
-            let data = match def.content {
-                config::Content::Data(data) => data,
-                config::Content::Asm(asm) => {
-                    let arch = def.arch.expect("the parser requires `arch` with `asm`");
-                    stubs.push(AsmStub {
-                        patch: patches.len(),
-                        isa: isa_of(arch),
-                        text: asm.value,
-                        span: asm.span,
-                    });
-                    Vec::new()
-                }
-            };
-            patches.push(Patch {
-                location: locate(root, &source, def.name.span.start),
-                name: def.name.value,
-                description: def.description,
-                variants: vec![Variant {
-                    scope,
-                    rule: ident,
-                    offset: def.offset,
-                    data,
-                    matches: def.matches,
-                    skip_unmatched: def.skip_unmatched,
-                }],
-            });
+        for (def, indices) in config.patches.into_iter().zip(reads) {
+            build.add(def, indices);
         }
-
-        for (index, (scope, rule_sources)) in scopes.iter().zip(&sources).enumerate() {
-            debug!(
-                "scope {index}: select {:?}, area {:?}, {} patches",
-                scope.arch,
-                scope.area,
-                rule_sources.len()
-            );
-        }
-        let mut failures: Vec<Diagnostic> = Vec::new();
-        for (index, (scope, rule_sources)) in scopes.iter_mut().zip(&sources).enumerate() {
-            let rules: Vec<_> = rule_sources
-                .iter()
-                .map(|rule| Rule {
-                    ident: &rule.ident,
-                    pattern: &rule.pattern,
-                })
-                .collect();
-            match rules::compile(&rules) {
-                Ok(blob) => {
-                    debug!("scope {index}: compiled rules, {} bytes", blob.len());
-                    scope.rules = blob;
-                }
-                Err(errors) => failures.extend(
-                    errors
-                        .iter()
-                        .map(|error| located(&rule_sources[error.rule].span, error.to_string())),
-                ),
-            }
-        }
-
-        if !stubs.is_empty() {
-            let first = &stubs[0].span;
-            let place = |error: &AsmError, span: &Range<usize>| Diagnostic {
-                location: Some(match &error.kind {
-                    AsmErrorKind::Syntax { line, column, .. } => {
-                        locate_in_string(root, &source, span, *line, *column)
-                    }
-                    _ => locate(root, &source, span.start),
-                }),
-                message: error.to_string(),
-            };
-            match asm::llc_path() {
-                Err(error) => failures.push(place(&error, first)),
-                Ok(llc) => {
-                    debug!("llc at {}", llc.display());
-                    'isas: for isa in [Isa::Arm64, Isa::X86_64] {
-                        let group: Vec<&AsmStub> =
-                            stubs.iter().filter(|stub| stub.isa == isa).collect();
-                        if group.is_empty() {
-                            continue;
-                        }
-                        let texts: Vec<&str> =
-                            group.iter().map(|stub| stub.text.as_str()).collect();
-                        match asm::assemble(&llc, isa, &texts) {
-                            Ok(assembled) => {
-                                debug!(
-                                    "{isa:?}: assembled {} stubs, {} bytes",
-                                    assembled.len(),
-                                    assembled.iter().map(Vec::len).sum::<usize>()
-                                );
-                                for (stub, bytes) in group.iter().zip(assembled) {
-                                    trace!(
-                                        "{isa:?} stub at patch {}: {} bytes",
-                                        stub.patch,
-                                        bytes.len()
-                                    );
-                                    patches[stub.patch].variants[0].data = bytes;
-                                }
-                            }
-                            Err(errors) => {
-                                for error in &errors {
-                                    match error.stub {
-                                        Some(index) => {
-                                            failures.push(place(error, &group[index].span));
-                                        }
-                                        None => {
-                                            failures.push(place(error, first));
-                                            break 'isas;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if !failures.is_empty() {
-            failures.sort_by_key(|d| d.location.as_ref().map(|l| (l.line, l.column)));
-            return Err(failures);
-        }
-
-        Ok(Self {
-            patches,
-            scopes,
-            files: vec![root.to_path_buf()],
-        })
+        build.compile_scopes();
+        content::assemble(
+            build.places,
+            &build.stubs,
+            &mut build.patches,
+            &mut build.failures,
+        );
+        build.finish(&files)
     }
 
     pub(crate) fn patches(&self) -> &[Patch] {
@@ -224,57 +72,171 @@ impl PatchSet {
     }
 }
 
-fn isa_of(arch: config::Arch) -> Isa {
-    match arch {
-        config::Arch::Arm64 | config::Arch::Arm64e | config::Arch::Arm64eX1 => Isa::Arm64,
-        config::Arch::X86_64 | config::Arch::X86_64h => Isa::X86_64,
-    }
+fn read_root(root: &Path) -> Result<String, Vec<Diagnostic>> {
+    fs::read_to_string(root).map_err(|error| {
+        vec![Diagnostic {
+            location: None,
+            message: format!("{}: {error}", root.display()),
+        }]
+    })
 }
 
-fn locate_in_string(
-    path: &Path,
-    source: &str,
-    value: &Range<usize>,
-    line: usize,
-    column: usize,
-) -> Location {
-    let raw = &source[value.clone()];
-    let delimiter = if raw.starts_with("'''") || raw.starts_with("\"\"\"") {
-        3
-    } else {
-        1
+fn parse_config(root: &Path, source: &str) -> Result<Config, Vec<Diagnostic>> {
+    config::parse(source).map_err(|errors| {
+        errors
+            .iter()
+            .map(|error| at(locate(root, source, error.span.start), error.to_string()))
+            .collect()
+    })
+}
+
+fn read_files(root: &Path, config: &Config) -> (Files, Vec<FileIndices>) {
+    let dir = root.parent().unwrap_or(Path::new(""));
+    let base = |setting: Option<&Spanned<PathBuf>>| {
+        setting.map_or_else(|| dir.to_path_buf(), |path| dir.join(&path.value))
     };
-    if raw.contains('\\') || raw.len() < delimiter * 2 {
-        return locate(path, source, value.start);
-    }
-    let mut start = value.start + delimiter;
-    if delimiter == 3 {
-        let body = &source[start..];
-        if body.starts_with('\n') {
-            start += 1;
-        } else if body.starts_with("\r\n") {
-            start += 2;
-        }
-    }
-    let end = value.end - delimiter;
-    let mut line_start = start;
-    for _ in 1..line {
-        match source[line_start..end].find('\n') {
-            Some(newline) => line_start += newline + 1,
-            None => return locate(path, source, value.start),
-        }
-    }
-    let mut location = locate(path, source, line_start);
-    location.column += column.saturating_sub(1);
-    location
+    let rules_dir = base(config.settings.rules.as_ref());
+    let data_dir = base(config.settings.data.as_ref());
+
+    let mut files = Files::default();
+    let reads = config
+        .patches
+        .iter()
+        .map(|def| {
+            let signature = match &def.signature {
+                Signature::File { path, .. } => Some(files.read(&rules_dir.join(&path.value))),
+                Signature::Pattern(_) | Signature::Rule(_) => None,
+            };
+            let content = match &def.content {
+                Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
+                    Some(files.read(&data_dir.join(&path.value)))
+                }
+                Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
+            };
+            (signature, content)
+        })
+        .collect();
+    (files, reads)
 }
 
-fn locate(path: &Path, source: &str, offset: usize) -> Location {
-    let head = &source[..source.floor_char_boundary(offset)];
-    let line_start = head.rfind('\n').map_or(0, |i| i + 1);
-    Location {
-        path: path.to_path_buf(),
-        line: head.matches('\n').count() + 1,
-        column: head[line_start..].chars().count() + 1,
+impl<'a> Build<'a> {
+    fn new(places: Places<'a>, reads: &[FileIndices]) -> Self {
+        let mut failures = Failures::default();
+        let yars = signature::parse_yars(
+            places,
+            reads.iter().filter_map(|(signature, _)| *signature),
+            &mut failures,
+        );
+        Self {
+            places,
+            failures,
+            yars,
+            scopes: Vec::new(),
+            sources: Vec::new(),
+            patches: Vec::new(),
+            stubs: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, def: PatchDef, (signature_file, content_file): FileIndices) {
+        trace!(
+            "patch {}: arch {:?}, area {:?}, locator signature",
+            def.name.value, def.arch, def.area
+        );
+        let scope = self.scope_of(def.arch, def.area);
+        let ident = format!("p{}", self.sources[scope].len());
+        let source = signature::rule_source(
+            self.places,
+            &self.yars,
+            def.signature,
+            signature_file,
+            &ident,
+            &mut self.failures,
+        );
+        self.sources[scope].extend(source);
+        let data = self.content(def.content, def.arch, content_file);
+        self.patches.push(Patch {
+            location: locate(self.places.root, self.places.source, def.name.span.start),
+            name: def.name.value,
+            description: def.description,
+            variants: vec![Variant {
+                scope,
+                rule: ident,
+                offset: def.offset,
+                data,
+                matches: def.matches,
+                skip_unmatched: def.skip_unmatched,
+            }],
+        });
+    }
+
+    fn scope_of(&mut self, arch: Option<Arch>, area: Vec<Place>) -> usize {
+        if let Some(index) = self
+            .scopes
+            .iter()
+            .position(|s| s.arch == arch && s.area == area)
+        {
+            return index;
+        }
+        self.scopes.push(Scope {
+            arch,
+            area,
+            rules: Vec::new(),
+        });
+        self.sources.push(Vec::new());
+        self.scopes.len() - 1
+    }
+
+    fn content(&mut self, content: Content, arch: Option<Arch>, file: Option<usize>) -> Vec<u8> {
+        match content {
+            Content::Data(Value::Inline(data)) => data,
+            Content::Data(Value::File(path)) => {
+                let index = file.expect("data files are read before the patches");
+                content::file_data(self.places, &mut self.failures, index, &path)
+            }
+            Content::Asm(value) => {
+                let arch = arch.expect("the parser requires `arch` with `asm`");
+                let stub = content::asm_stub(
+                    self.places,
+                    &mut self.failures,
+                    self.patches.len(),
+                    arch,
+                    value,
+                    file,
+                );
+                self.stubs.extend(stub);
+                Vec::new()
+            }
+        }
+    }
+
+    fn compile_scopes(&mut self) {
+        for (index, (scope, sources)) in self.scopes.iter().zip(&self.sources).enumerate() {
+            debug!(
+                "scope {index}: select {:?}, area {:?}, {} patches",
+                scope.arch,
+                scope.area,
+                sources.len()
+            );
+        }
+        for (index, (scope, sources)) in self.scopes.iter_mut().zip(&self.sources).enumerate() {
+            signature::compile_scope(index, scope, sources, self.places, &mut self.failures);
+        }
+    }
+
+    fn finish(self, files: &Files) -> Result<PatchSet, Vec<Diagnostic>> {
+        let root = self.places.root;
+        if !self.failures.is_empty() {
+            return Err(self.failures.finish(root, files));
+        }
+        let files = std::iter::once(root)
+            .chain(files.paths().filter(|path| *path != root))
+            .map(Path::to_path_buf)
+            .collect();
+        Ok(PatchSet {
+            patches: self.patches,
+            scopes: self.scopes,
+            files,
+        })
     }
 }

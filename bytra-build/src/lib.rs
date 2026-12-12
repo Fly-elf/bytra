@@ -35,7 +35,7 @@
 //! [disable-update-check]                    # name: constant DISABLE_UPDATE_CHECK
 //! description = "Skip the update check."    # doc comment of the constant
 //! arch = "arm64"                            # slices to patch
-//! section = "__TEXT,__text"                 # where in the slice to search
+//! segment = "__TEXT,__text"                 # where in the slice to search
 //! signature = "FD 7B BF A9 ?? ?? ?? 94"     # bytes to find
 //! offset = 4                                # where to write, from the match start
 //! data = "1F 20 03 D5"                      # bytes to write (or `asm`, below)
@@ -49,15 +49,61 @@
 //!
 //! ## Signatures
 //!
+//! A string is a YARA pattern, or a [file](#files) when it starts with `@`; a one-key table says
+//! what its value is.
+//!
 //! | Form | `signature` | Finds |
 //! |---|---|---|
 //! | [hex] | `"48 8B ?? 08"` | `48 8B`, any byte, `08` |
 //! | [hex] | `"E8 [4] ( 74 \| 75 )"` | `E8`, any 4 bytes, then `74` or `75` |
 //! | [text] | `'"(Beta)"'` | the text `(Beta)` |
 //! | [regex] | `'/v[0-9]+\.[0-9]+/'` | `v1.2`, `v10.0`, … |
+//! | hex | `{ hex = "48 8B ?? 08" }` | as the hex string |
+//! | text | `{ text = "(Beta)" }` | the text `(Beta)`, nothing to quote or escape |
+//! | regex | `{ regex = 'https?://[a-z.]+' }` | `http://acme.example`, …: the body alone, `/` needs no escape |
+//! | number | `{ u32 = 0xac3e0002 }` | the bytes `02 00 3E AC`, little-endian |
+//! | number | `{ u64 = "0xffff_0000_0000_0001" }` | its 8 bytes, little-endian |
+//! | rule file | `"@banner.yar"` | what the file's only rule finds |
+//! | rule file | `"@banner.yar::release_banner"` | what its rule `release_banner` finds |
+//! | rule file | `{ file = "banner.yar::release_banner" }` | as `"@banner.yar::release_banner"` |
+//! | [rule] | `{ rule = '''rule beta { … }''' }` | what the rule finds |
 //!
-//! Hex may also be written in braces, `"{ 48 8B ?? 08 }"`. Write text and regex in single quotes,
-//! a TOML literal string, so their quotes and backslashes reach the pattern as written.
+//! Hex may also be written in braces, `"{ 48 8B ?? 08 }"`. Write text and regex strings in single
+//! quotes, a TOML literal string, so their quotes and backslashes reach the pattern as written. A
+//! regex's flags, as in `'/beta/i'`, exist only in the string form. Numbers take the values
+//! described in [The bytes to write](#the-bytes-to-write).
+//!
+//! ### Rules
+//!
+//! A rule file holds one or more YARA rules: `::name` picks one, and without it the file must hold
+//! exactly one. `{ rule }` holds one rule, best in a `'''…'''` string.
+//!
+//! ```yara
+//! // rules/banner.yar
+//! rule release_banner                          // "@banner.yar::release_banner"
+//! {
+//!     strings:
+//!         $banner = "demo-app 1.0 (release)"   // the one pattern: its matches are the patch's
+//!     condition:
+//!         #banner == 1 and filesize < 1KB      // kept: no match counts unless it holds
+//! }
+//!
+//! rule debug_banner                            // unused, but the whole file must be valid
+//! {
+//!     strings:
+//!         $banner = "demo-app 1.0 (debug)"
+//!     condition:
+//!         #banner == 1
+//! }
+//! ```
+//!
+//! | In a rule | |
+//! |---|---|
+//! | patterns | exactly one: the patch writes at its matches |
+//! | condition | kept: the matches count only when it holds; `filesize` is the size of the section or segment searched (each of a list on its own), or of the whole slice |
+//! | other rules | cannot be referenced: the rule is taken out of its file and compiled alone |
+//! | `global`, `private` | not allowed |
+//! | `import`, `include` | not allowed anywhere in the file: no YARA modules are available |
 //!
 //! ## Where the bytes go
 //!
@@ -81,6 +127,32 @@
 //!
 //! For a hex offset, use a string: `offset = "0x10"` or `"-0x10"`. The written bytes may reach past
 //! the match, but must stay inside the slice.
+//!
+//! ## The bytes to write
+//!
+//! | `data` | Writes |
+//! |---|---|
+//! | `"1F 20 03 D5"` | the hex bytes |
+//! | `{ hex = "1F 20 03 D5" }` | as the hex string |
+//! | `{ text = "mirror.demo.internal" }` | its UTF-8 bytes, with no terminator |
+//! | `{ u32 = 0xac3e0003 }` | `03 00 3E AC`: 4 bytes, little-endian |
+//! | `{ u64 = 42 }` | `2A 00 00 00 00 00 00 00`: 8 bytes, little-endian |
+//! | `"@banner.txt"` | the [file](#files), as it is; it must not be empty |
+//! | `{ file = "banner.txt" }` | as `"@banner.txt"` |
+//!
+//! `{ u32 }` and `{ u64 }`, here and in `signature`, take an integer or a `"0x…"` string, with `_`
+//! allowed between digits. TOML integers stop at `0x7fff_ffff_ffff_ffff`: write larger `u64`
+//! values as a string. Negative or too large values are errors.
+//!
+//! `{ text }` adds no NUL: over a C string of the same length the old terminator stays; to shorten
+//! one, end the text with `\u0000`, as in `{ text = "short\u0000" }`.
+//!
+//! <div class="warning">
+//!
+//! A file is written byte for byte, trailing newline included, and most editors end a text file
+//! with one. Save it without (`printf 'text' > banner.txt`), or use `{ text }`.
+//!
+//! </div>
 //!
 //! ## Writing the bytes as assembly
 //!
@@ -114,6 +186,7 @@
 //! | self-contained | no `call`, `bl` or branch to anything outside the patch |
 //! | labels | local to each patch: two patches may both define `.Lend:` |
 //! | string | write it as a literal string (`'''…'''`), so `\` stays as written and errors point at their line |
+//! | file | `asm = "@verbose.s"` or `{ file = "verbose.s" }`, read from the [`data`](#files) folder |
 //!
 //! ### Requirement
 //!
@@ -132,11 +205,13 @@
 //!
 //! ### Assembly errors
 //!
-//! Each line is reported where the `asm` string starts, except an assembly error, which points at
-//! its line and column in the string (at the start of the string when it holds `\` escapes).
+//! Each line is reported where the `asm` value starts, except an assembly error, which points at
+//! its line and column in the string (at the start of the string when it holds `\` escapes) or in
+//! the file.
 //!
 //! ```text
 //! patches.toml:6:3: invalid instruction mnemonic 'bogus'
+//! data/verbose.s:2:3: unrecognized instruction mnemonic
 //! patches.toml:9:7: `asm` assembles to no bytes
 //! patches.toml:14:7: `asm` calls or branches outside itself: only self-contained code is supported
 //! patches.toml:19:7: `asm` leaves its section: write only the code to patch in
@@ -145,6 +220,29 @@
 //! patches.toml:5:1: `data` and `asm` exclude each other
 //! patches.toml:4:7: `llc` not found at `…/bin/llc`: run `rustup component add llvm-tools`, or add `components = ["llvm-tools"]` to `rust-toolchain.toml`
 //! ```
+//!
+//! ## Files
+//!
+//! A value starting with `@`, or a `{ file }` table, names a file. Two settings at the top of the
+//! patch file, before the first patch, give the folders such paths start from:
+//!
+//! ```toml
+//! rules = "rules"                              # signature files: rules/…
+//! data = "data"                                # data and asm files: data/…
+//!
+//! [release-banner]
+//! signature = "@banner.yar::release_banner"    # rule release_banner of rules/banner.yar
+//! data = "@banner.txt"                         # data/banner.txt
+//! ```
+//!
+//! | Setting | Folder of | Default |
+//! |---|---|---|
+//! | `rules` | `signature` files | the patch file's folder |
+//! | `data` | `data` and `asm` files | the patch file's folder |
+//!
+//! The folders are relative to the patch file's folder. Files are read when the build script runs,
+//! each once however many patches name it, and cargo reruns the build script when one changes.
+//! `rules`, `data` and `include` cannot name a patch; `include` is not supported.
 //!
 //! ## Which slices
 //!
@@ -162,13 +260,28 @@
 //! ## Where to search
 //!
 //! ```toml
-//! segment = "__TEXT"                              # one segment
-//! section = "__TEXT,__text"                       # one section, "SEGMENT,section"
-//! section = ["__TEXT,__text", "__TEXT,__const"]   # several
+//! segment = "__TEXT"                                # one segment
+//! segment = "__TEXT,__text"                         # one section: "SEGMENT,section"
+//! segment = ["__TEXT,__text", "__DATA"]             # several, segments and sections mixed
 //! ```
 //!
-//! Use `segment` or `section`, not both; without either the whole slice is searched. Of a list,
-//! every one present in the slice is searched; none present fails when the patches are applied.
+//! | `segment` | Searched |
+//! |---|---|
+//! | none | the whole slice |
+//! | `"__TEXT"` | the whole segment |
+//! | `"__TEXT,__text"` | that section only |
+//! | an array | every entry present in the slice; none present fails when the patches are applied |
+//!
+//! An entry that overlaps an earlier one is an error, reported at the later entry:
+//!
+//! | `segment` | Error |
+//! |---|---|
+//! | `["__TEXT", "__TEXT,__text"]` or `["__TEXT,__text", "__TEXT"]` | the section lies inside a segment already listed |
+//! | `["__TEXT,__text", "__TEXT,__text"]` | the same entry twice |
+//! | `["__TEXT,__text", "__TEXT,__const"]` | fine: two sections of one segment |
+//!
+//! Entries are checked in order and only the first bad one is reported. A name must not be empty:
+//! `""`, `",x"` and `"x,"` are rejected.
 //!
 //! ## How many matches
 //!
@@ -190,18 +303,18 @@
 //!
 //! | Key | Required | Value | Default |
 //! |---|---|---|---|
-//! | `signature` | yes | hex, `'"text"'` or `'/regex/'` | |
-//! | `data` | one of `data`, `asm` | hex bytes, `"90 90"` | |
-//! | `asm` | one of `data`, `asm` | assembly source; needs `arch` | |
+//! | `signature` | yes | hex, `'"text"'`, `'/regex/'`, `"@file.yar"`, `"@file.yar::rule"`, or a table: `hex`, `text`, `regex`, `u32`, `u64`, `rule`, `file` | |
+//! | `data` | one of `data`, `asm` | hex bytes (`"90 90"`), `"@file"`, or a table: `hex`, `text`, `u32`, `u64`, `file` | |
+//! | `asm` | one of `data`, `asm` | assembly source, `"@file.s"` or `{ file }`; needs `arch` | |
 //! | `offset` | no | integer, or string `"0x10"`, `"-0x10"` | `0` |
 //! | `arch` | no | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
-//! | `segment` | no | name or array of names | whole slice |
-//! | `section` | no | `"SEGMENT,section"` or array of them | whole slice |
+//! | `segment` | no | `"SEGMENT"`, `"SEGMENT,section"`, or an array of them | whole slice |
 //! | `matches` | no | `"all"`, `"first"` or integer ≥ 1 | `"all"` |
 //! | `skip_unmatched` | no | `true` or `false` | `false` |
 //! | `description` | no | string | |
 //!
-//! Any other key is an error.
+//! Any other key is an error. Above the first patch the file may set `rules` and `data`, see
+//! [Files](#files).
 //!
 //! # Errors
 //!
@@ -220,6 +333,48 @@
 //! patches.toml:4:8: invalid hex in `data`: `D` has an odd number of hex digits
 //! patches.toml:5:1: unknown key `macthes`
 //! ```
+//!
+//! The files the patches name are read only once the patch file itself is valid. Their problems
+//! are reported where they are:
+//!
+//! | Problem | Reported at |
+//! |---|---|
+//! | file missing, unreadable or empty, `.yar` or `.s` file not UTF-8 | the value naming it, once |
+//! | no rule, several rules, no rule of that name | the value naming the file |
+//! | syntax error, `import`, `include` in a `.yar` file | their line and column in the file, once |
+//! | `global`, `private`, not exactly one pattern | the rule's name in the file |
+//! | invalid pattern, reference to another rule | its line and column in the file |
+//! | any rule error in a `{ rule }` | its line and column inside the TOML string (its start when the error has no place or the string holds `\` escapes) |
+//! | assembly error in a `.s` file | its line and column in the file |
+//!
+//! ```toml
+//! rules = "rules"
+//! data = "data"
+//!
+//! [release-banner]
+//! signature = "@banner.yar::release_banner"
+//! data = "@banner.txt"
+//!
+//! [protocol-magic]
+//! signature = { rule = '''
+//! rule magic {
+//!   strings: $a = { 02 00 3E AC }
+//!   condition: $a and magic_count
+//! }
+//! ''' }
+//! data = { u32 = 0xac3e0003 }
+//! ```
+//!
+//! with no `data/banner.txt`, and a rule `release_banner` with two patterns, fails with:
+//!
+//! ```text
+//! patches.toml:6:8: cannot read `data/banner.txt`: No such file or directory (os error 2)
+//! patches.toml:12:21: unknown identifier `magic_count`: this identifier has not been declared
+//! rules/banner.yar:1:6: a rule must have exactly one pattern, found 2
+//! ```
+//!
+//! The patch file comes first, then each other file in the order the patches name it; within a
+//! file, by line and column.
 //!
 //! # Logging
 //!
@@ -253,6 +408,7 @@
 //! [hex]: https://virustotal.github.io/yara-x/docs/writing_rules/hex-patterns/
 //! [text]: https://virustotal.github.io/yara-x/docs/writing_rules/text-patterns/
 //! [regex]: https://virustotal.github.io/yara-x/docs/writing_rules/regular-expressions/
+//! [rule]: https://virustotal.github.io/yara-x/docs/writing_rules/anatomy-of-a-rule/
 #![doc = concat!("[`bytra`]: https://docs.rs/bytra/", env!("CARGO_PKG_VERSION"), "/bytra/")]
 #![doc = concat!(
     "[`bytra::Patcher`]: https://docs.rs/bytra/",
@@ -285,20 +441,29 @@ mod codegen {
     mod model;
 
     pub(crate) use generate::generate;
-    pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
+    pub(crate) use model::{
+        Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+    };
 }
 
 mod config {
     mod model;
     mod parse;
 
-    pub(crate) use model::{Arch, Area, Config, Content, Matches, PatchDef, Spanned};
+    pub(crate) use model::{
+        Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
+    };
     pub(crate) use parse::parse;
 }
 
 mod patch {
+    mod content;
+    mod failures;
+    mod files;
     mod model;
+    mod place;
     mod set;
+    mod signature;
 
     pub(crate) use model::{Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
