@@ -1,5 +1,6 @@
 [workspace]
-members = ["bytra", "bytra-build", "examples"]
+members = ["bytra", "bytra-build"]
+exclude = ["examples"]
 resolver = "3"
 
 [workspace.package]
