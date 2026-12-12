@@ -335,7 +335,7 @@ fn an_absolute_config_path_resolves_files_next_to_it() {
 }
 
 #[test]
-fn a_failed_compile_still_reruns_when_the_config_changes_with_files_involved() {
+fn a_failed_compile_with_files_involved_reruns_for_the_config_only() {
     let cases = [
         (
             "missing data file",
@@ -352,8 +352,9 @@ fn a_failed_compile_still_reruns_when_the_config_changes_with_files_involved() {
         let outcome = krate.compile(CONFIG);
 
         outcome.unwrap_err();
-        assert!(
-            outcome.rerun().contains(&CONFIG),
+        assert_eq!(
+            outcome.rerun(),
+            [CONFIG],
             "{case}: {:?}",
             outcome.cargo_lines
         );
