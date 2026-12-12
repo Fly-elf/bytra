@@ -1,0 +1,30 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: "source(&module)"
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+/// Raise the limit.
+#[allow(dead_code)]
+pub const CLIENT_LIMIT: &::bytra::Patch = &::bytra::__private::leaf(
+    "client_limit",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::Arm64,
+                ),
+                locator: ::bytra::__private::Locator::Address(0x4000),
+                data: b"@\x01\x80R",
+                expect: ::core::option::Option::Some(b"?\x01\x80R"),
+            },
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::X86_64,
+                ),
+                locator: ::bytra::__private::Locator::Address(0x4000),
+                data: b"@\x01\x80R",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);

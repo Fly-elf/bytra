@@ -9,10 +9,62 @@ use tempfile::TempDir;
 
 use crate::config::{Arch, Matches, Place};
 use crate::diagnostic::{Diagnostic, Location};
-use crate::patch::{PatchSet, Scope};
+use crate::patch::{Locator, PatchSet, Scope, Variant};
 
 const FILE_NAME: &str = "patches.toml";
 const ISOLATED: &str = "BYTRA_PATCH_LAYER_TEST_ISOLATED";
+
+trait SignatureVariant {
+    fn scope(&self) -> usize;
+    fn rule(&self) -> &str;
+    fn offset(&self) -> i64;
+    fn matches(&self) -> Matches;
+    fn skip_unmatched(&self) -> bool;
+}
+
+impl SignatureVariant for Variant {
+    fn scope(&self) -> usize {
+        match &self.locator {
+            Locator::Signature { scope, .. } => *scope,
+            other => panic!("expected a signature locator, got {}", describe(other)),
+        }
+    }
+
+    fn rule(&self) -> &str {
+        match &self.locator {
+            Locator::Signature { rule, .. } => rule,
+            other => panic!("expected a signature locator, got {}", describe(other)),
+        }
+    }
+
+    fn offset(&self) -> i64 {
+        match &self.locator {
+            Locator::Signature { offset, .. } => *offset,
+            other => panic!("expected a signature locator, got {}", describe(other)),
+        }
+    }
+
+    fn matches(&self) -> Matches {
+        match &self.locator {
+            Locator::Signature { matches, .. } => *matches,
+            other => panic!("expected a signature locator, got {}", describe(other)),
+        }
+    }
+
+    fn skip_unmatched(&self) -> bool {
+        match &self.locator {
+            Locator::Signature { skip_unmatched, .. } => *skip_unmatched,
+            other => panic!("expected a signature locator, got {}", describe(other)),
+        }
+    }
+}
+
+fn describe(locator: &Locator) -> String {
+    match locator {
+        Locator::Signature { rule, .. } => format!("signature {rule}"),
+        Locator::Address(address) => format!("address {address:#x}"),
+    }
+}
 
 struct Fixture {
     _dir: TempDir,
@@ -103,12 +155,12 @@ fn load_reads_a_minimal_patch_with_defaults() {
 
     assert_eq!(patch.variants.len(), 1);
     let variant = &patch.variants[0];
-    assert_eq!(variant.scope, 0);
-    assert_eq!(variant.rule, "p0");
-    assert_eq!(variant.offset, 0);
+    assert_eq!(variant.scope(), 0);
+    assert_eq!(variant.rule(), "p0");
+    assert_eq!(variant.offset(), 0);
     assert_eq!(variant.data, vec![0x90]);
-    assert_eq!(variant.matches, Matches::All);
-    assert!(!variant.skip_unmatched);
+    assert_eq!(variant.matches(), Matches::All);
+    assert!(!variant.skip_unmatched());
 
     assert_eq!(set.scopes().len(), 1);
     assert_eq!(set.scopes()[0].arch, None);
@@ -138,10 +190,10 @@ skip_unmatched = true
     assert_eq!(patch.description.as_deref(), Some("does it all"));
     assert_eq!(Some(patch.location.clone()), location(&fx.root, 2, 2));
     let variant = &patch.variants[0];
-    assert_eq!(variant.offset, -4);
+    assert_eq!(variant.offset(), -4);
     assert_eq!(variant.data, vec![0xc0, 0x03, 0x5f, 0xd6]);
-    assert_eq!(variant.matches, Matches::Exactly(2));
-    assert!(variant.skip_unmatched);
+    assert_eq!(variant.matches(), Matches::Exactly(2));
+    assert!(variant.skip_unmatched());
 
     let scope = &set.scopes()[0];
     assert_eq!(scope.arch, Some(Arch::Arm64e));
@@ -164,7 +216,7 @@ fn load_carries_the_matches_option() {
     ];
     for (line, expected) in cases {
         let (_fx, set) = load_ok(&format!("[p]\nsignature = \"48\"\ndata = \"90\"\n{line}\n"));
-        assert_eq!(set.patches()[0].variants[0].matches, expected, "{line}");
+        assert_eq!(set.patches()[0].variants[0].matches(), expected, "{line}");
     }
 }
 
@@ -178,7 +230,7 @@ fn load_carries_a_signed_and_a_string_offset() {
     ];
     for (line, expected) in cases {
         let (_fx, set) = load_ok(&format!("[p]\nsignature = \"48\"\ndata = \"90\"\n{line}\n"));
-        assert_eq!(set.patches()[0].variants[0].offset, expected, "{line}");
+        assert_eq!(set.patches()[0].variants[0].offset(), expected, "{line}");
     }
 }
 
@@ -266,8 +318,8 @@ b = { arch = \"arm64\", segment = \"__TEXT\", signature = \"03\", data = \"04\" 
     let (_fx, set) = load_ok(src);
 
     assert_eq!(set.scopes().len(), 1);
-    assert_eq!(set.patches()[0].variants[0].scope, 0);
-    assert_eq!(set.patches()[1].variants[0].scope, 0);
+    assert_eq!(set.patches()[0].variants[0].scope(), 0);
+    assert_eq!(set.patches()[1].variants[0].scope(), 0);
 }
 
 #[test]
@@ -317,7 +369,11 @@ fn load_separates_scopes_by_arch_and_area() {
             if second.is_empty() { "" } else { "," },
         );
         let (_fx, set) = load_ok(&src);
-        let scopes: Vec<_> = set.patches().iter().map(|p| p.variants[0].scope).collect();
+        let scopes: Vec<_> = set
+            .patches()
+            .iter()
+            .map(|p| p.variants[0].scope())
+            .collect();
         let expected = if shared { 1 } else { 2 };
         assert_eq!(set.scopes().len(), expected, "{first:?} vs {second:?}");
         assert_eq!(scopes[0] == scopes[1], shared, "{first:?} vs {second:?}");
@@ -334,7 +390,11 @@ c = { segment = [\"__TEXT\", \"__DATA\"], signature = \"05\", data = \"06\" }
     let (_fx, set) = load_ok(src);
 
     assert_eq!(set.scopes().len(), 2);
-    let indexes: Vec<_> = set.patches().iter().map(|p| p.variants[0].scope).collect();
+    let indexes: Vec<_> = set
+        .patches()
+        .iter()
+        .map(|p| p.variants[0].scope())
+        .collect();
     assert_eq!(indexes, [0, 1, 0]);
 }
 
@@ -426,7 +486,11 @@ e = { arch = \"arm64\", signature = \"09\", data = \"0a\" }
 
     let archs: Vec<_> = set.scopes().iter().map(|s| s.arch).collect();
     assert_eq!(archs, [Some(Arch::X86_64), Some(Arch::Arm64), None]);
-    let indexes: Vec<_> = set.patches().iter().map(|p| p.variants[0].scope).collect();
+    let indexes: Vec<_> = set
+        .patches()
+        .iter()
+        .map(|p| p.variants[0].scope())
+        .collect();
     assert_eq!(indexes, [0, 1, 0, 2, 1]);
 }
 
@@ -439,7 +503,7 @@ c = { arch = \"arm64\", signature = \"05\", data = \"06\" }
 ";
     let (_fx, set) = load_ok(src);
 
-    let scope_of = |i: usize| &set.scopes()[set.patches()[i].variants[0].scope];
+    let scope_of = |i: usize| &set.scopes()[set.patches()[i].variants[0].scope()];
     assert_eq!(scope_of(0).arch, Some(Arch::Arm64));
     assert!(scope_of(0).area.is_empty());
     assert_eq!(scope_of(2).arch, Some(Arch::Arm64));
@@ -464,11 +528,7 @@ e = { arch = \"arm64\", signature = \"09\", data = \"0a\" }
 ";
     let (_fx, set) = load_ok(src);
 
-    let rules: Vec<_> = set
-        .patches()
-        .iter()
-        .map(|p| p.variants[0].rule.as_str())
-        .collect();
+    let rules: Vec<_> = set.patches().iter().map(|p| p.variants[0].rule()).collect();
     assert_eq!(rules, ["p0", "p0", "p1", "p1", "p2"]);
 }
 
@@ -964,11 +1024,11 @@ skip_unmatched = true
     assert_eq!(patch.description.as_deref(), Some("patched in assembly"));
     assert_eq!(Some(patch.location.clone()), location(&fx.root, 2, 2));
     let variant = &patch.variants[0];
-    assert_eq!(variant.scope, 0);
-    assert_eq!(variant.rule, "p1");
-    assert_eq!(variant.offset, -4);
-    assert_eq!(variant.matches, Matches::Exactly(2));
-    assert!(variant.skip_unmatched);
+    assert_eq!(variant.scope(), 0);
+    assert_eq!(variant.rule(), "p1");
+    assert_eq!(variant.offset(), -4);
+    assert_eq!(variant.matches(), Matches::Exactly(2));
+    assert!(variant.skip_unmatched());
     assert_eq!(variant.data, ARM64_RET);
     let found = hits(&set.scopes()[0], &[0x03, 0x04]);
     assert_eq!(found["p1"], vec![0..2]);
@@ -1753,7 +1813,7 @@ fn load_cuts_the_only_rule_of_a_rule_file() {
 
         let (_fx, set) = ok_with(&src, &[("one.yar", ONE.as_bytes())]);
 
-        assert_eq!(set.patches()[0].variants[0].rule, "p0", "{literal}");
+        assert_eq!(set.patches()[0].variants[0].rule(), "p0", "{literal}");
         let found = hits(&set.scopes()[0], &[0x00, 0x01, 0x02, 0x00]);
         assert_eq!(found.keys().collect::<Vec<_>>(), ["p0"], "{literal}");
         assert_eq!(found["p0"], vec![1..3], "{literal}");
@@ -1838,11 +1898,7 @@ data = \"dd\"
 
     let (_fx, set) = ok_with(src, &[("r.yar", both.as_bytes())]);
 
-    let idents: Vec<_> = set
-        .patches()
-        .iter()
-        .map(|p| p.variants[0].rule.as_str())
-        .collect();
+    let idents: Vec<_> = set.patches().iter().map(|p| p.variants[0].rule()).collect();
     assert_eq!(idents, ["p0", "p1", "p2", "p3"]);
     assert_eq!(set.scopes().len(), 1);
     let found = hits(&set.scopes()[0], &[0x01, 0x02, 0x03, 0x04, 0x05]);
@@ -1925,7 +1981,7 @@ fn load_cuts_an_inline_rule_whatever_its_name() {
 
         let (_fx, set) = ok_with(&src, &[]);
 
-        assert_eq!(set.patches()[0].variants[0].rule, "p0", "{literal}");
+        assert_eq!(set.patches()[0].variants[0].rule(), "p0", "{literal}");
         let found = hits(&set.scopes()[0], &[0x00, 0x0a, 0x0b]);
         assert_eq!(found["p0"], vec![1..3], "{literal}");
     }
@@ -2742,5 +2798,595 @@ data = \"@a.bin\"
             (dir(&fx).join("z.yar"), 1),
             (dir(&fx).join("a.yar"), 3),
         ]
+    );
+}
+
+fn address_of(variant: &Variant) -> u64 {
+    match &variant.locator {
+        Locator::Address(address) => *address,
+        other => panic!("expected an address locator, got {}", describe(other)),
+    }
+}
+
+fn expect_of(set: &PatchSet) -> Vec<Option<Vec<u8>>> {
+    set.patches()
+        .iter()
+        .map(|p| p.variants[0].expect.clone())
+        .collect()
+}
+
+fn address_src(line: &str) -> String {
+    format!("[p]\narch = \"arm64\"\naddress = 4096\ndata = \"01 02 03 04\"\n{line}\n")
+}
+
+#[test]
+fn load_reads_an_address_patch() {
+    let (fx, set) =
+        load_ok("[p]\narch = \"arm64\"\naddress = \"0x100100000\"\ndata = \"40 00 00 00\"\n");
+
+    assert_eq!(set.patches().len(), 1);
+    let patch = &set.patches()[0];
+    assert_eq!(patch.name, "p");
+    assert_eq!(Some(patch.location.clone()), location(&fx.root, 1, 2));
+    assert_eq!(patch.variants.len(), 1);
+    let variant = &patch.variants[0];
+    assert_eq!(variant.arch, Some(Arch::Arm64));
+    assert_eq!(address_of(variant), 0x1_0010_0000);
+    assert_eq!(variant.data, vec![0x40, 0, 0, 0]);
+    assert_eq!(variant.expect, None);
+}
+
+#[test]
+fn load_carries_the_address_of_every_form() {
+    let cases = [
+        ("0", 0),
+        ("4096", 4096),
+        ("0x1000", 0x1000),
+        ("\"0x1_0010_0000\"", 0x1_0010_0000),
+        ("\"0xffff_ffff_ffff_ffff\"", u64::MAX),
+    ];
+    for (literal, expected) in cases {
+        let src = format!("[p]\narch = \"x86_64\"\naddress = {literal}\ndata = \"90\"\n");
+        let (_fx, set) = load_ok(&src);
+        assert_eq!(
+            address_of(&set.patches()[0].variants[0]),
+            expected,
+            "address = {literal}"
+        );
+    }
+}
+
+#[test]
+fn load_carries_the_arch_of_an_address_patch() {
+    let cases = [
+        ("arm64", Arch::Arm64),
+        ("arm64e", Arch::Arm64e),
+        ("x86_64", Arch::X86_64),
+        ("x86_64h", Arch::X86_64h),
+    ];
+    for (name, expected) in cases {
+        let src = format!("[p]\narch = \"{name}\"\naddress = 16\ndata = \"90\"\n");
+        let (_fx, set) = load_ok(&src);
+        assert_eq!(
+            set.patches()[0].variants[0].arch,
+            Some(expected),
+            "arch = {name}"
+        );
+    }
+}
+
+#[test]
+fn load_carries_the_arch_of_a_signature_patch_in_its_variant() {
+    let (_fx, set) = load_ok(
+        "[a]\narch = \"x86_64\"\nsignature = \"01\"\ndata = \"02\"\n\
+         [b]\nsignature = \"03\"\ndata = \"04\"\n",
+    );
+
+    assert_eq!(set.patches()[0].variants[0].arch, Some(Arch::X86_64));
+    assert_eq!(set.patches()[1].variants[0].arch, None);
+}
+
+#[test]
+fn load_gives_an_address_patch_no_scope_and_no_rule() {
+    let (_fx, set) = load_ok(&address_src(""));
+
+    assert!(set.scopes().is_empty());
+}
+
+#[test]
+fn load_keeps_address_patches_out_of_the_scopes_of_signature_patches() {
+    let src = "\
+[a]
+signature = \"01 02\"
+data = \"00\"
+
+[b]
+arch = \"arm64\"
+address = 4096
+data = \"01\"
+
+[c]
+signature = \"03 04\"
+data = \"00\"
+";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(set.scopes().len(), 1);
+    assert_eq!(set.patches().len(), 3);
+    let (a, b, c) = (
+        &set.patches()[0].variants[0],
+        &set.patches()[1].variants[0],
+        &set.patches()[2].variants[0],
+    );
+    assert_eq!((a.scope(), a.rule()), (0, "p0"));
+    assert_eq!(address_of(b), 4096);
+    assert_eq!((c.scope(), c.rule()), (0, "p1"));
+    let found = hits(&set.scopes()[0], &[0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(found["p0"], vec![0..2]);
+    assert_eq!(found["p1"], vec![2..4]);
+}
+
+#[test]
+fn load_lists_only_the_root_file_for_an_inline_address_patch() {
+    let (fx, set) = load_ok(&address_src("expect = \"00\""));
+
+    assert_eq!(set.files(), expected_files(&fx, &[]));
+}
+
+#[test]
+fn load_assembles_an_address_patch_with_asm_content() {
+    let src = "[p]\narch = \"arm64\"\naddress = 4096\nasm = \"ret\"\n";
+    let (_fx, set) = load_ok(src);
+
+    let variant = &set.patches()[0].variants[0];
+    assert_eq!(address_of(variant), 4096);
+    assert_eq!(variant.data, ARM64_RET);
+}
+
+#[test]
+fn load_leaves_expect_unset_when_the_patch_has_none() {
+    let (_fx, set) = load_ok(&address_src(""));
+
+    assert_eq!(expect_of(&set), [None]);
+}
+
+#[test]
+fn load_carries_an_inline_expect_into_the_variant() {
+    let cases: [(&str, Vec<u8>); 5] = [
+        ("\"3f 00 00 00\"", vec![0x3f, 0, 0, 0]),
+        ("{ hex = \"de ad\" }", vec![0xde, 0xad]),
+        ("{ text = \"hi\" }", vec![0x68, 0x69]),
+        ("{ u32 = 63 }", vec![63, 0, 0, 0]),
+        ("{ u64 = 1 }", vec![1, 0, 0, 0, 0, 0, 0, 0]),
+    ];
+    for (literal, expected) in cases {
+        let (_fx, set) = load_ok(&address_src(&format!("expect = {literal}")));
+        assert_eq!(expect_of(&set), [Some(expected)], "expect = {literal}");
+    }
+}
+
+#[test]
+fn load_carries_the_expect_of_a_signature_patch() {
+    let src = "[p]\nsignature = \"01\"\ndata = \"02\"\nexpect = \"01\"\n";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(expect_of(&set), [Some(vec![0x01])]);
+    assert_eq!(set.patches()[0].variants[0].data, vec![0x02]);
+}
+
+#[test]
+fn load_keeps_the_expect_of_each_patch_apart() {
+    let src = "\
+[a]\nsignature = \"01\"\ndata = \"02\"\nexpect = \"03\"\n
+[b]\nsignature = \"04\"\ndata = \"05\"\n
+[c]\narch = \"arm64\"\naddress = 1\ndata = \"06\"\nexpect = \"07\"\n";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(expect_of(&set), [Some(vec![3]), None, Some(vec![7])]);
+}
+
+#[test]
+fn load_carries_the_expect_of_an_asm_patch() {
+    let src = "[p]\narch = \"arm64\"\naddress = 4096\nasm = \"ret\"\nexpect = \"1f 20 03 d5\"\n";
+    let (_fx, set) = load_ok(src);
+
+    let variant = &set.patches()[0].variants[0];
+    assert_eq!(variant.data, ARM64_RET);
+    assert_eq!(variant.expect, Some(vec![0x1f, 0x20, 0x03, 0xd5]));
+}
+
+#[test]
+fn load_reads_an_expect_file_byte_for_byte() {
+    for literal in ["\"@old.bin\"", "{ file = \"old.bin\" }"] {
+        let src = address_src(&format!("expect = {literal}"));
+
+        let (fx, set) = ok_with(&src, &[("old.bin", &BLOB[..])]);
+
+        assert_eq!(expect_of(&set), [Some(BLOB.to_vec())], "{literal}");
+        assert_eq!(set.files(), expected_files(&fx, &["old.bin"]), "{literal}");
+    }
+}
+
+#[test]
+fn load_resolves_expect_files_against_the_data_setting() {
+    let cases = [
+        ("", "old.bin"),
+        ("data = \"blobs\"\n", "blobs/old.bin"),
+        ("rules = \"elsewhere\"\n", "old.bin"),
+    ];
+    for (settings, rel) in cases {
+        let src = format!("{settings}{}", address_src("expect = \"@old.bin\""));
+
+        let (fx, set) = ok_with(&src, &[(rel, &BLOB[..])]);
+
+        assert_eq!(expect_of(&set), [Some(BLOB.to_vec())], "{settings:?}");
+        assert_eq!(set.files(), expected_files(&fx, &[rel]), "{settings:?}");
+    }
+}
+
+#[test]
+fn load_lists_the_data_and_expect_files_of_one_patch() {
+    let src = "[p]\narch = \"arm64\"\naddress = 1\ndata = \"@new.bin\"\nexpect = \"@old.bin\"\n";
+
+    let (fx, set) = ok_with(src, &[("new.bin", &[0x01][..]), ("old.bin", &[0x02][..])]);
+
+    let mut listed = set.files().to_vec();
+    listed.sort();
+    let mut expected = expected_files(&fx, &["new.bin", "old.bin"]);
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert_eq!(set.files()[0], fx.root);
+    assert_eq!(set.patches()[0].variants[0].data, vec![0x01]);
+    assert_eq!(set.patches()[0].variants[0].expect, Some(vec![0x02]));
+}
+
+#[test]
+fn load_lists_a_file_used_as_data_and_as_expect_once() {
+    let src = "[p]\narch = \"arm64\"\naddress = 1\ndata = \"@same.bin\"\nexpect = \"@same.bin\"\n";
+
+    let (fx, set) = ok_with(src, &[("same.bin", &[0x01, 0x02][..])]);
+
+    assert_eq!(set.files(), expected_files(&fx, &["same.bin"]));
+    assert_eq!(set.patches()[0].variants[0].expect, Some(vec![1, 2]));
+}
+
+#[test]
+fn load_reports_an_unreadable_expect_file_at_its_value() {
+    for literal in ["\"@missing.bin\"", "{ file = \"missing.bin\" }"] {
+        let src = address_src(&format!("expect = {literal}"));
+
+        let (fx, diagnostics) = err_with(&src, &[]);
+
+        assert_eq!(diagnostics.len(), 1, "{literal}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        let path = dir(&fx).join("missing.bin");
+        let io = fs::read(&path).unwrap_err();
+        assert_eq!(
+            diagnostics[0].message,
+            format!("cannot read `{}`: {io}", path.display()),
+            "{literal}"
+        );
+    }
+}
+
+#[test]
+fn load_reports_an_empty_expect_file_at_its_value() {
+    for literal in ["\"@empty.bin\"", "{ file = \"empty.bin\" }"] {
+        let src = address_src(&format!("expect = {literal}"));
+
+        let (fx, diagnostics) = err_with(&src, &[("empty.bin", b"")]);
+
+        assert_eq!(diagnostics.len(), 1, "{literal}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        assert!(
+            diagnostics[0].message.contains("empty"),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+}
+
+#[test]
+fn load_reports_the_unreadable_data_and_expect_files_in_source_order() {
+    let src = "\
+[a]
+arch = \"arm64\"
+address = 1
+data = \"@missing-data.bin\"
+expect = \"@missing-expect.bin\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[]);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (4, 8));
+    assert_at(&diagnostics[1], &fx.root, (5, 10));
+    assert!(diagnostics[0].message.contains("missing-data.bin"));
+    assert!(diagnostics[1].message.contains("missing-expect.bin"));
+}
+
+#[test]
+fn load_reports_a_bad_expect_at_its_value() {
+    let src = address_src("expect = \"zz\"");
+
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_located(&diagnostics[0], &fx.root, 5, &[10, 11]);
+    assert!(diagnostics[0].message.contains("expect"));
+}
+
+#[test]
+fn load_reports_an_address_without_arch_at_the_address_key() {
+    let src = "[p]\naddress = 4096\ndata = \"90\"\n";
+
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (2, 1));
+    assert_eq!(diagnostics[0].message, "`address` needs `arch`");
+}
+
+#[test]
+fn load_reports_a_missing_locator_at_the_patch_key() {
+    let (fx, diagnostics) = load_err("[p]\ndata = \"90\"\n");
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (1, 2));
+    assert_eq!(diagnostics[0].message, "missing `signature` or `address`");
+}
+
+#[test]
+fn load_reports_a_signature_next_to_an_address_at_the_second_key() {
+    let src = "[p]\narch = \"arm64\"\naddress = 4096\nsignature = \"01\"\ndata = \"90\"\n";
+
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (4, 1));
+    assert_eq!(
+        diagnostics[0].message,
+        "`signature` and `address` exclude each other"
+    );
+}
+
+#[test]
+fn load_reports_every_key_an_address_excludes_at_its_line() {
+    let src = address_src("offset = 4\nmatches = 2");
+
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (5, 1));
+    assert_eq!(diagnostics[0].message, "`address` excludes `offset`");
+    assert_at(&diagnostics[1], &fx.root, (6, 1));
+    assert_eq!(diagnostics[1].message, "`address` excludes `matches`");
+}
+
+#[test]
+fn load_reports_a_bad_address_at_its_value() {
+    let src = "[p]\narch = \"arm64\"\naddress = \"0x1_0000_0000_0000_0000\"\ndata = \"90\"\n";
+
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_located(&diagnostics[0], &fx.root, 3, &[11, 12]);
+    assert!(diagnostics[0].message.contains("address"));
+}
+
+#[test]
+fn load_warns_when_expect_is_shorter_than_the_data() {
+    let src = address_src("expect = \"01 02\"");
+
+    let (fx, set) = load_ok(&src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    let warning = &set.warnings()[0];
+    assert_at(warning, &fx.root, at_fragment(&src, "\"01 02\""));
+    assert_eq!(
+        warning.message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written"
+    );
+    assert_eq!(
+        warning.to_string(),
+        format!(
+            "{}:5:10: `expect` is 2 bytes, shorter than the 4 bytes written",
+            fx.root.display()
+        )
+    );
+}
+
+#[test]
+fn load_does_not_fail_on_a_short_expect() {
+    let (_fx, set) = load_ok(&address_src("expect = \"01\""));
+
+    assert_eq!(set.patches().len(), 1);
+    assert_eq!(set.warnings().len(), 1);
+}
+
+#[test]
+fn load_does_not_warn_when_expect_is_as_long_as_the_data() {
+    let (_fx, set) = load_ok(&address_src("expect = \"05 06 07 08\""));
+
+    assert!(set.warnings().is_empty(), "{:?}", set.warnings());
+}
+
+#[test]
+fn load_does_not_warn_when_expect_is_longer_than_the_data() {
+    let (_fx, set) = load_ok(&address_src("expect = \"05 06 07 08 09\""));
+
+    assert!(set.warnings().is_empty(), "{:?}", set.warnings());
+}
+
+#[test]
+fn load_does_not_warn_without_expect() {
+    let (_fx, set) = load_ok(&address_src(""));
+
+    assert!(set.warnings().is_empty(), "{:?}", set.warnings());
+}
+
+#[test]
+fn load_warns_for_a_signature_patch_too() {
+    let src = "[p]\nsignature = \"01\"\ndata = \"02 03 04\"\nexpect = \"01 01\"\n";
+
+    let (fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_at(&set.warnings()[0], &fx.root, (4, 10));
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 3 bytes written"
+    );
+}
+
+#[test]
+fn load_warns_at_an_inline_table_expect_value() {
+    let src = address_src("expect = { u32 = 1 }\n");
+    let src = src.replace("01 02 03 04", "01 02 03 04 05 06");
+
+    let (fx, set) = load_ok(&src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_at(
+        &set.warnings()[0],
+        &fx.root,
+        at_fragment(&src, "{ u32 = 1 }"),
+    );
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 4 bytes, shorter than the 6 bytes written"
+    );
+}
+
+#[test]
+fn load_warns_at_the_whole_value_of_an_expect_file() {
+    for literal in ["\"@old.bin\"", "{ file = \"old.bin\" }"] {
+        let src = address_src(&format!("expect = {literal}"));
+
+        let (fx, set) = ok_with(&src, &[("old.bin", &[0x01, 0x02][..])]);
+
+        assert_eq!(set.warnings().len(), 1, "{literal}: {:?}", set.warnings());
+        assert_at(&set.warnings()[0], &fx.root, at_fragment(&src, literal));
+        assert_eq!(
+            set.warnings()[0].message,
+            "`expect` is 2 bytes, shorter than the 4 bytes written"
+        );
+    }
+}
+
+#[test]
+fn load_warns_against_the_length_of_a_data_file() {
+    let src = "[p]\narch = \"arm64\"\naddress = 1\ndata = \"@new.bin\"\nexpect = \"01 02\"\n";
+
+    let (_fx, set) = ok_with(src, &[("new.bin", &BLOB[..])]);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 7 bytes written"
+    );
+}
+
+#[test]
+fn load_warns_against_the_assembled_length_of_an_asm_patch() {
+    let src = "[p]\narch = \"arm64\"\naddress = 4096\nasm = \"ret\"\nexpect = \"1f 20\"\n";
+
+    let (fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_at(&set.warnings()[0], &fx.root, (5, 10));
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written"
+    );
+}
+
+#[test]
+fn load_does_not_warn_when_an_asm_patch_expects_its_full_length() {
+    let src = "[p]\narch = \"arm64\"\naddress = 4096\nasm = \"ret\"\nexpect = \"1f 20 03 d5\"\n";
+
+    let (_fx, set) = load_ok(src);
+
+    assert!(set.warnings().is_empty(), "{:?}", set.warnings());
+}
+
+#[test]
+fn load_warns_once_per_short_patch_in_file_order() {
+    let src = "\
+[a]
+arch = \"arm64\"
+address = 1
+data = \"01 02 03\"
+expect = \"01 02\"
+
+[b]
+signature = \"05\"
+data = \"01 02\"
+expect = \"01 02\"
+
+[c]
+signature = \"06\"
+data = \"01 02 03 04\"
+expect = \"01 02\"
+";
+
+    let (fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 2, "{:?}", set.warnings());
+    assert_at(&set.warnings()[0], &fx.root, (5, 10));
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 3 bytes written"
+    );
+    assert_at(&set.warnings()[1], &fx.root, (15, 10));
+    assert_eq!(
+        set.warnings()[1].message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written"
+    );
+}
+
+#[test]
+fn load_returns_no_warning_with_the_errors_of_a_failed_load() {
+    let src = "\
+[a]
+arch = \"arm64\"
+address = 1
+data = \"01 02 03\"
+expect = \"01\"
+
+[b]
+data = \"01\"
+";
+
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        !diagnostics[0].message.contains("shorter"),
+        "{:?}",
+        diagnostics[0]
+    );
+}
+
+#[test]
+fn load_does_not_warn_when_an_asm_error_stops_the_load() {
+    let src = "\
+[a]
+arch = \"arm64\"
+address = 1
+data = \"01 02 03\"
+expect = \"01\"
+
+[b]
+arch = \"arm64\"
+address = 2
+asm = \"bogus_mnemonic x0\"
+";
+
+    let (_fx, diagnostics) = load_err(src);
+
+    assert!(
+        diagnostics.iter().all(|d| !d.message.contains("shorter")),
+        "{diagnostics:?}"
     );
 }
