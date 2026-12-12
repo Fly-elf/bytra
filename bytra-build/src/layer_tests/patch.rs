@@ -7,7 +7,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::config::{Arch, Area, Matches};
+use crate::config::{Arch, Matches, Place};
 use crate::diagnostic::{Diagnostic, Location};
 use crate::patch::{PatchSet, Scope};
 
@@ -112,7 +112,7 @@ fn load_reads_a_minimal_patch_with_defaults() {
 
     assert_eq!(set.scopes().len(), 1);
     assert_eq!(set.scopes()[0].arch, None);
-    assert_eq!(set.scopes()[0].area, None);
+    assert!(set.scopes()[0].area.is_empty());
     let found = hits(&set.scopes()[0], &[0x00, 0x48, 0x89, 0x00]);
     assert_eq!(found["p0"], vec![1..3]);
     assert_eq!(set.files(), std::slice::from_ref(&fx.root));
@@ -124,7 +124,7 @@ fn load_carries_every_option_into_the_patch_and_its_scope() {
 [everything]
 description = "does it all"
 arch = "arm64e"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 1f 20 03 d5 }"
 offset = -4
 data = "c0 03 5f d6"
@@ -147,7 +147,7 @@ skip_unmatched = true
     assert_eq!(scope.arch, Some(Arch::Arm64e));
     assert_eq!(
         scope.area,
-        Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
     let found = hits(scope, &[0x1f, 0x20, 0x03, 0xd5]);
     assert_eq!(found["p0"], vec![0..4]);
@@ -272,7 +272,7 @@ b = { arch = \"arm64\", segment = \"__TEXT\", signature = \"03\", data = \"04\" 
 
 #[test]
 fn load_separates_scopes_by_arch_and_area() {
-    let cases: [(&str, &str, bool); 11] = [
+    let cases: [(&str, &str, bool); 15] = [
         ("", "", true),
         ("arch = \"arm64\"", "arch = \"arm64\"", true),
         ("arch = \"arm64\"", "arch = \"x86_64\"", false),
@@ -281,15 +281,31 @@ fn load_separates_scopes_by_arch_and_area() {
         ("segment = \"__TEXT\"", "segment = \"__TEXT\"", true),
         ("segment = \"__TEXT\"", "segment = \"__DATA\"", false),
         ("segment = \"__TEXT\"", "", false),
-        ("segment = \"__TEXT\"", "section = \"__TEXT,__text\"", false),
+        ("segment = \"__TEXT\"", "segment = [\"__TEXT\"]", true),
+        ("segment = \"__TEXT\"", "segment = \"__TEXT,__text\"", false),
         (
-            "section = \"__TEXT,__text\"",
-            "section = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__text\"",
             true,
         ),
         (
-            "section = \"__TEXT,__text\"",
-            "section = \"__TEXT,__const\"",
+            "segment = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__const\"",
+            false,
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            true,
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            "segment = [\"__TEXT,__text\", \"__DATA\"]",
+            false,
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\"]",
+            "segment = \"__DATA\"",
             false,
         ),
     ];
@@ -320,6 +336,65 @@ c = { segment = [\"__TEXT\", \"__DATA\"], signature = \"05\", data = \"06\" }
     assert_eq!(set.scopes().len(), 2);
     let indexes: Vec<_> = set.patches().iter().map(|p| p.variants[0].scope).collect();
     assert_eq!(indexes, [0, 1, 0]);
+}
+
+#[test]
+fn load_carries_a_mixed_segment_list_into_the_scope_in_file_order() {
+    let src = "\
+a = { segment = [\"__DATA\", \"__TEXT,__text\", \"__TEXT,__const\", \"__LINKEDIT\"], signature = \"01\", data = \"02\" }
+";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(
+        set.scopes()[0].area,
+        vec![
+            Place::Segment("__DATA".into()),
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Section("__TEXT".into(), "__const".into()),
+            Place::Segment("__LINKEDIT".into()),
+        ]
+    );
+}
+
+#[test]
+fn load_reports_a_segment_listed_with_its_own_section_at_the_entry() {
+    let src = "\
+a = { segment = [\"__TEXT\", \"__TEXT,__text\"], signature = \"01\", data = \"02\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let message = &diagnostics[0].message;
+    assert!(message.contains("__TEXT"), "{message}");
+    assert_eq!(diagnostics[0].location.as_ref().unwrap().line, 1);
+}
+
+#[test]
+fn load_reports_an_entry_listed_twice() {
+    let src = "\
+a = { segment = [\"__TEXT,__text\", \"__TEXT,__text\"], signature = \"01\", data = \"02\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0].message.contains("__TEXT,__text"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn load_rejects_the_old_section_key() {
+    let src = "\
+a = { section = \"__TEXT,__text\", signature = \"01\", data = \"02\" }
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0].message.contains("section"),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]
@@ -366,12 +441,15 @@ c = { arch = \"arm64\", signature = \"05\", data = \"06\" }
 
     let scope_of = |i: usize| &set.scopes()[set.patches()[i].variants[0].scope];
     assert_eq!(scope_of(0).arch, Some(Arch::Arm64));
-    assert_eq!(scope_of(0).area, None);
+    assert!(scope_of(0).area.is_empty());
     assert_eq!(scope_of(2).arch, Some(Arch::Arm64));
     assert_eq!(scope_of(1).arch, Some(Arch::X86_64));
     assert_eq!(
         scope_of(1).area,
-        Some(Area::Segments(vec!["__TEXT".into(), "__DATA".into()]))
+        vec![
+            Place::Segment("__TEXT".into()),
+            Place::Segment("__DATA".into())
+        ]
     );
 }
 
@@ -868,11 +946,11 @@ c = { arch = \"arm64\", signature = \"03\", data = \"be ef\" }
 #[test]
 fn load_gives_asm_patches_the_same_scopes_and_options_as_data_ones() {
     let src = "\
-a = { arch = \"arm64\", section = \"__TEXT,__text\", signature = \"01 02\", data = \"00\" }
+a = { arch = \"arm64\", segment = \"__TEXT,__text\", signature = \"01 02\", data = \"00\" }
 [b]
 description = \"patched in assembly\"
 arch = \"arm64\"
-section = \"__TEXT,__text\"
+segment = \"__TEXT,__text\"
 signature = \"03 04\"
 offset = -4
 asm = \"ret\"

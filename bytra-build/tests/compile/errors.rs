@@ -30,6 +30,67 @@ fn a_config_error_is_reported_at_its_location() {
     );
 }
 
+/// Line 4: the second entry (a section of the listed segment) starts at column 22.
+const SEGMENT_AND_ITS_SECTION: &str =
+    "[p]\nsignature = \"90 90\"\ndata = \"90\"\nsegment = [\"__TEXT\", \"__TEXT,__text\"]\n";
+
+/// Line 4: the second entry (a repeated segment) starts at column 22.
+const REPEATED_SEGMENT: &str =
+    "[p]\nsignature = \"90 90\"\ndata = \"90\"\nsegment = [\"__TEXT\", \"__TEXT\"]\n";
+
+/// Line 4: the old key.
+const SECTION_KEY: &str =
+    "[p]\nsignature = \"90 90\"\ndata = \"90\"\nsection = \"__TEXT,__text\"\n";
+
+fn at_segment_entry(line: &str) -> &str {
+    ["patches.toml:4:22: ", "patches.toml:4:23: "]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        .unwrap_or_else(|| panic!("not at the later entry: {line}"))
+}
+
+#[test]
+fn a_segment_listed_with_its_own_section_is_reported_at_the_section_entry() {
+    let krate = Crate::with_config(SEGMENT_AND_ITS_SECTION);
+
+    let outcome = krate.compile(CONFIG);
+    let failure = outcome.unwrap_err();
+    let lines = failure.lines();
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        at_segment_entry(&lines[0]),
+        "`segment` lists `__TEXT` and its section `__TEXT,__text`"
+    );
+}
+
+#[test]
+fn a_repeated_segment_entry_is_reported_at_the_later_entry() {
+    let krate = Crate::with_config(REPEATED_SEGMENT);
+
+    let outcome = krate.compile(CONFIG);
+    let failure = outcome.unwrap_err();
+    let lines = failure.lines();
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        at_segment_entry(&lines[0]),
+        "`segment` lists `__TEXT` twice"
+    );
+}
+
+#[test]
+fn the_section_key_is_reported_as_an_unknown_key() {
+    let krate = Crate::with_config(SECTION_KEY);
+
+    let outcome = krate.compile(CONFIG);
+
+    assert_eq!(
+        outcome.unwrap_err().display,
+        "patches.toml:4:1: unknown key `section`"
+    );
+}
+
 #[test]
 fn every_config_error_is_reported_one_per_line_in_source_order() {
     let krate = Crate::with_config(TWO_CONFIG_ERRORS);

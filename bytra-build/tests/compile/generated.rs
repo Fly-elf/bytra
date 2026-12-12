@@ -145,22 +145,33 @@ fn every_arch_and_area_maps_to_its_runtime_selector() {
         (
             "segment = \"__TEXT\"",
             select("Any"),
-            area("Segments(&[\"__TEXT\"])"),
+            area("Places(&[::bytra::__private::Place::Segment(\"__TEXT\")])"),
         ),
         (
             "segment = [\"__TEXT\", \"__DATA\"]",
             select("Any"),
-            area("Segments(&[\"__TEXT\",\"__DATA\"])"),
+            area(
+                "Places(&[::bytra::__private::Place::Segment(\"__TEXT\"),::bytra::__private::Place::Segment(\"__DATA\")])",
+            ),
         ),
         (
-            "section = \"__TEXT,__text\"",
+            "segment = \"__TEXT,__text\"",
             select("Any"),
-            area("Sections(&[(\"__TEXT\",\"__text\")])"),
+            area("Places(&[::bytra::__private::Place::Section(\"__TEXT\",\"__text\")])"),
         ),
         (
-            "arch = \"arm64\"\nsection = [\"__TEXT,__text\", \"__TEXT,__const\"]",
+            "arch = \"arm64\"\nsegment = [\"__TEXT,__text\", \"__TEXT,__const\"]",
             select("Family(::bytra::__private::Family::Arm64)"),
-            area("Sections(&[(\"__TEXT\",\"__text\"),(\"__TEXT\",\"__const\")])"),
+            area(
+                "Places(&[::bytra::__private::Place::Section(\"__TEXT\",\"__text\"),::bytra::__private::Place::Section(\"__TEXT\",\"__const\")])",
+            ),
+        ),
+        (
+            "segment = [\"__DATA\", \"__TEXT,__text\", \"__AUTH\"]",
+            select("Any"),
+            area(
+                "Places(&[::bytra::__private::Place::Segment(\"__DATA\"),::bytra::__private::Place::Section(\"__TEXT\",\"__text\"),::bytra::__private::Place::Segment(\"__AUTH\")])",
+            ),
         ),
     ];
     for (keys, select, area) in cases {
@@ -193,7 +204,7 @@ description = """
 Two lines
 of description."""
 arch = "arm64"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 40 05 80 52 }"
 offset = -4
 data = "60 0C 80 52"
@@ -201,7 +212,7 @@ matches = 1
 
 [x86-segments]
 arch = "x86_64"
-segment = ["__TEXT", "__DATA"]
+segment = ["__TEXT", "__DATA,__const"]
 signature = '"MARK"'
 offset = "0x10"
 data = "63"
@@ -210,7 +221,7 @@ skip_unmatched = true
 
 [arm64e_regex]
 arch = "arm64e"
-section = ["__TEXT,__const", "__DATA,__const"]
+segment = ["__TEXT,__const", "__DATA,__const"]
 signature = "/BYTRA-[0-9]{4}/"
 data = "39 39"
 matches = "all"
