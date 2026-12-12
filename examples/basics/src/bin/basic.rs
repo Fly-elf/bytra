@@ -4,6 +4,7 @@ use std::{fs, path::Path, process::Command};
 
 use bytra::{Patch, Patcher};
 
+#[expect(dead_code, reason = "the `asm` patches have their own example")]
 mod patches {
     bytra::include_patches!();
 }

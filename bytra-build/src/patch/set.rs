@@ -7,8 +7,10 @@ use std::{
 use log::{debug, trace};
 
 use super::{Patch, Scope, Variant};
+use crate::asm::{self, Isa};
 use crate::config;
 use crate::diagnostic::{Diagnostic, Location};
+use crate::error::{AsmError, AsmErrorKind};
 use crate::rules::{self, Rule};
 
 pub(crate) struct PatchSet {
@@ -20,6 +22,13 @@ pub(crate) struct PatchSet {
 struct RuleSource {
     ident: String,
     pattern: String,
+    span: Range<usize>,
+}
+
+struct AsmStub {
+    patch: usize,
+    isa: Isa,
+    text: String,
     span: Range<usize>,
 }
 
@@ -47,6 +56,7 @@ impl PatchSet {
         let mut scopes: Vec<Scope> = Vec::new();
         let mut sources: Vec<Vec<RuleSource>> = Vec::new();
         let mut patches = Vec::with_capacity(config.patches.len());
+        let mut stubs: Vec<AsmStub> = Vec::new();
         for def in config.patches {
             trace!(
                 "patch {}: arch {:?}, area {:?}, locator signature",
@@ -73,6 +83,19 @@ impl PatchSet {
                 pattern: def.signature.value,
                 span: def.signature.span,
             });
+            let data = match def.content {
+                config::Content::Data(data) => data,
+                config::Content::Asm(asm) => {
+                    let arch = def.arch.expect("the parser requires `arch` with `asm`");
+                    stubs.push(AsmStub {
+                        patch: patches.len(),
+                        isa: isa_of(arch),
+                        text: asm.value,
+                        span: asm.span,
+                    });
+                    Vec::new()
+                }
+            };
             patches.push(Patch {
                 location: locate(root, &source, def.name.span.start),
                 name: def.name.value,
@@ -81,10 +104,7 @@ impl PatchSet {
                     scope,
                     rule: ident,
                     offset: def.offset,
-                    data: match def.content {
-                        config::Content::Data(data) => data,
-                        config::Content::Asm(_) => todo!(),
-                    },
+                    data,
                     matches: def.matches,
                     skip_unmatched: def.skip_unmatched,
                 }],
@@ -99,7 +119,7 @@ impl PatchSet {
                 rule_sources.len()
             );
         }
-        let mut failures: Vec<(usize, Diagnostic)> = Vec::new();
+        let mut failures: Vec<Diagnostic> = Vec::new();
         for (index, (scope, rule_sources)) in scopes.iter_mut().zip(&sources).enumerate() {
             let rules: Vec<_> = rule_sources
                 .iter()
@@ -113,15 +133,75 @@ impl PatchSet {
                     debug!("scope {index}: compiled rules, {} bytes", blob.len());
                     scope.rules = blob;
                 }
-                Err(errors) => failures.extend(errors.iter().map(|error| {
-                    let span = &rule_sources[error.rule].span;
-                    (span.start, located(span, error.to_string()))
-                })),
+                Err(errors) => failures.extend(
+                    errors
+                        .iter()
+                        .map(|error| located(&rule_sources[error.rule].span, error.to_string())),
+                ),
             }
         }
+
+        if !stubs.is_empty() {
+            let first = &stubs[0].span;
+            let place = |error: &AsmError, span: &Range<usize>| Diagnostic {
+                location: Some(match &error.kind {
+                    AsmErrorKind::Syntax { line, column, .. } => {
+                        locate_in_string(root, &source, span, *line, *column)
+                    }
+                    _ => locate(root, &source, span.start),
+                }),
+                message: error.to_string(),
+            };
+            match asm::llc_path() {
+                Err(error) => failures.push(place(&error, first)),
+                Ok(llc) => {
+                    debug!("llc at {}", llc.display());
+                    'isas: for isa in [Isa::Arm64, Isa::X86_64] {
+                        let group: Vec<&AsmStub> =
+                            stubs.iter().filter(|stub| stub.isa == isa).collect();
+                        if group.is_empty() {
+                            continue;
+                        }
+                        let texts: Vec<&str> =
+                            group.iter().map(|stub| stub.text.as_str()).collect();
+                        match asm::assemble(&llc, isa, &texts) {
+                            Ok(assembled) => {
+                                debug!(
+                                    "{isa:?}: assembled {} stubs, {} bytes",
+                                    assembled.len(),
+                                    assembled.iter().map(Vec::len).sum::<usize>()
+                                );
+                                for (stub, bytes) in group.iter().zip(assembled) {
+                                    trace!(
+                                        "{isa:?} stub at patch {}: {} bytes",
+                                        stub.patch,
+                                        bytes.len()
+                                    );
+                                    patches[stub.patch].variants[0].data = bytes;
+                                }
+                            }
+                            Err(errors) => {
+                                for error in &errors {
+                                    match error.stub {
+                                        Some(index) => {
+                                            failures.push(place(error, &group[index].span));
+                                        }
+                                        None => {
+                                            failures.push(place(error, first));
+                                            break 'isas;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if !failures.is_empty() {
-            failures.sort_by_key(|(start, _)| *start);
-            return Err(failures.into_iter().map(|(_, d)| d).collect());
+            failures.sort_by_key(|d| d.location.as_ref().map(|l| (l.line, l.column)));
+            return Err(failures);
         }
 
         Ok(Self {
@@ -144,7 +224,13 @@ impl PatchSet {
     }
 }
 
-#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn isa_of(arch: config::Arch) -> Isa {
+    match arch {
+        config::Arch::Arm64 | config::Arch::Arm64e | config::Arch::Arm64eX1 => Isa::Arm64,
+        config::Arch::X86_64 | config::Arch::X86_64h => Isa::X86_64,
+    }
+}
+
 fn locate_in_string(
     path: &Path,
     source: &str,
@@ -152,7 +238,35 @@ fn locate_in_string(
     line: usize,
     column: usize,
 ) -> Location {
-    todo!()
+    let raw = &source[value.clone()];
+    let delimiter = if raw.starts_with("'''") || raw.starts_with("\"\"\"") {
+        3
+    } else {
+        1
+    };
+    if raw.contains('\\') || raw.len() < delimiter * 2 {
+        return locate(path, source, value.start);
+    }
+    let mut start = value.start + delimiter;
+    if delimiter == 3 {
+        let body = &source[start..];
+        if body.starts_with('\n') {
+            start += 1;
+        } else if body.starts_with("\r\n") {
+            start += 2;
+        }
+    }
+    let end = value.end - delimiter;
+    let mut line_start = start;
+    for _ in 1..line {
+        match source[line_start..end].find('\n') {
+            Some(newline) => line_start += newline + 1,
+            None => return locate(path, source, value.start),
+        }
+    }
+    let mut location = locate(path, source, line_start);
+    location.column += column.saturating_sub(1);
+    location
 }
 
 fn locate(path: &Path, source: &str, offset: usize) -> Location {

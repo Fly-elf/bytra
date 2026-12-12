@@ -2,6 +2,7 @@
 
 use bytra::{Error, Patch, Patcher, Report};
 
+#[expect(dead_code, reason = "the `asm` patches have their own example")]
 mod patches {
     bytra::include_patches!();
 }
