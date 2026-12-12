@@ -1618,10 +1618,7 @@ fn load_lists_the_signature_and_data_files_of_one_patch() {
 
     let (fx, set) = ok_with(src, &[("one.yar", ONE.as_bytes()), ("blob.bin", &BLOB[..])]);
 
-    let mut files = set.files().to_vec();
-    assert_eq!(files.remove(0), fx.root);
-    files.sort();
-    assert_eq!(files, [dir(&fx).join("blob.bin"), dir(&fx).join("one.yar")]);
+    assert_eq!(set.files(), expected_files(&fx, &["one.yar", "blob.bin"]));
 }
 
 #[test]
@@ -2152,9 +2149,8 @@ fn load_reports_an_inline_rule_that_cannot_be_cut_at_the_value() {
         let (fx, diagnostics) = err_with(&src, &[]);
 
         assert_eq!(diagnostics.len(), 1, "{text:?}: {diagnostics:?}");
-        let table = at_fragment(&src, "{ rule").1;
         let string = at_fragment(&src, "\"").1;
-        assert_located(&diagnostics[0], &fx.root, 2, &[table, string]);
+        assert_located(&diagnostics[0], &fx.root, 2, &[string]);
         assert_eq!(diagnostics[0].message, message, "{text:?}");
     }
 }
@@ -2577,5 +2573,96 @@ asm = \"@code.s\"
     assert_eq!(
         diagnostics[0].location.as_ref().unwrap().path,
         dir(&fx).join("f.yar")
+    );
+}
+
+#[test]
+fn load_reports_a_missing_file_once_at_its_first_reference() {
+    let cases = [
+        ("data", "\"@missing.bin\"", "missing.bin"),
+        ("signature", "\"@missing.yar\"", "missing.yar"),
+        ("asm", "\"@missing.s\"", "missing.s"),
+    ];
+    for (key, literal, rel) in cases {
+        let one = patch_using(key, literal);
+        let src = format!(
+            "{one}\n{}\n{}",
+            one.replace("[p]", "[q]"),
+            one.replace("[p]", "[r]")
+        );
+
+        let (fx, diagnostics) = err_with(&src, &[]);
+
+        assert_eq!(diagnostics.len(), 1, "{key}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        let path = dir(&fx).join(rel);
+        assert_eq!(
+            diagnostics[0].message,
+            format!(
+                "cannot read `{}`: {}",
+                path.display(),
+                fs::read(&path).unwrap_err()
+            ),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn load_reports_an_empty_or_blank_asm_file_as_no_bytes_at_the_value() {
+    for code in ["", "  ", "\n\n", " \t\n"] {
+        let src = patch_using("asm", "\"@code.s\"");
+
+        let (fx, diagnostics) = err_with(&src, &[("code.s", code.as_bytes())]);
+
+        assert_eq!(diagnostics.len(), 1, "{code:?}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "\"@code.s\""));
+        assert_eq!(diagnostics[0].message, NO_BYTES, "{code:?}");
+    }
+}
+
+#[test]
+fn load_sorts_the_files_in_the_order_they_are_first_named_not_by_name() {
+    let src = "\
+[a]
+signature = \"@z.yar\"
+data = \"@z.bin\"
+
+[b]
+signature = \"@a.yar\"
+data = \"@a.bin\"
+";
+
+    let (fx, diagnostics) = err_with(
+        src,
+        &[
+            (
+                "z.yar",
+                b"rule z { strings: $a = { 01 } condition: $a and nope }\n",
+            ),
+            (
+                "a.yar",
+                b"\n\nrule a { strings: $a = { 02 } condition: $a and nope }\n",
+            ),
+            ("z.bin", b""),
+            ("a.bin", b""),
+        ],
+    );
+
+    let places: Vec<_> = diagnostics
+        .iter()
+        .map(|d| {
+            let l = d.location.as_ref().expect("a location");
+            (l.path.clone(), l.line)
+        })
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (fx.root.clone(), 3),
+            (fx.root.clone(), 7),
+            (dir(&fx).join("z.yar"), 1),
+            (dir(&fx).join("a.yar"), 3),
+        ]
     );
 }
