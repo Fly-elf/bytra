@@ -1,5 +1,6 @@
 use std::{
-    io,
+    fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -8,6 +9,7 @@ use tempfile::TempPath;
 pub(crate) struct Staged {
     temp: TempPath,
     out: PathBuf,
+    mode: fs::Permissions,
 }
 
 impl Staged {
@@ -16,14 +18,19 @@ impl Staged {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
             _ => Path::new("."),
         };
+        let mode = fs::metadata(src)?.permissions();
         let temp = tempfile::Builder::new()
             .make_in(dir, |path| {
                 reflink_copy::reflink_or_copy(src, path).map(drop)
             })?
             .into_temp_path();
+        // The copy keeps the source's mode: a read-only source would make the staged file unwritable.
+        let writable = fs::Permissions::from_mode(mode.mode() | 0o200);
+        fs::set_permissions(&temp, writable)?;
         Ok(Self {
             temp,
             out: out.to_path_buf(),
+            mode,
         })
     }
 
@@ -32,6 +39,7 @@ impl Staged {
     }
 
     pub(crate) fn commit(self) -> io::Result<()> {
+        fs::set_permissions(&self.temp, self.mode)?;
         self.temp.persist(&self.out).map_err(|error| error.error)
     }
 }
