@@ -1,0 +1,48 @@
+# Patches for the demo app (demo/app.c). Each one shows a key more than the one before.
+
+# Raise the retry limit from 3 to 10, on arm64 slices only, searched in the code section.
+[more-retries-arm64]
+description = "Raise the retry limit from 3 to 10 on arm64."
+arch = "arm64"
+section = "__TEXT,__text"
+signature = "60 00 80 52 C0 03 5F D6"   # mov w0, #3 ; ret
+data = "40 01 80 52"                     # mov w0, #10
+matches = 1                              # exactly one match per slice, or apply fails
+
+# The same on x86_64: `offset` skips the opcode and rewrites only the immediate.
+[more-retries-x86_64]
+description = "Raise the retry limit from 3 to 10 on x86_64."
+arch = "x86_64"
+section = "__TEXT,__text"
+signature = "B8 03 00 00 00 C3"          # mov eax, 3 ; ret
+offset = 1
+data = "0A"                              # mov eax, 10
+
+# Without `section` or `segment` the whole slice is searched.
+[no-update-check-arm64]
+description = "Turn the update check off on arm64."
+arch = "arm64"
+signature = "20 00 80 52 C0 03 5F D6"    # mov w0, #1 ; ret
+data = "00 00 80 52"                     # mov w0, #0
+
+# Braces around a hex signature are optional.
+[no-update-check-x86_64]
+description = "Turn the update check off on x86_64."
+arch = "x86_64"
+signature = "{ B8 01 00 00 00 C3 }"      # mov eax, 1 ; ret
+offset = 1
+data = "00"                              # mov eax, 0
+
+# A text signature, applied to every slice, searched in the __TEXT segment.
+[greeting]
+description = "Replace the greeting."
+segment = "__TEXT"
+signature = '"Hello from the demo app"'
+data = "48 65 6C 6C 6F 20 66 72 6F 6D 20 62 79 74 72 61 21 00"   # "Hello from bytra!\0"
+
+# A regex signature with no match in this build: the slice is skipped instead of failing.
+[legacy-banner]
+description = "Hide the legacy banner of older builds."
+signature = "/Legacy mode v[0-9]+/"
+data = "00"
+skip_unmatched = true
