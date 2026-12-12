@@ -491,7 +491,7 @@ fn load_places_a_missing_key_at_the_patch_key() {
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_located(&diagnostics[0], &fx.root, 2, &[2]);
-    assert_eq!(diagnostics[0].message, "missing `data`");
+    assert_eq!(diagnostics[0].message, "missing `data` or `asm`");
 }
 
 #[test]
@@ -528,7 +528,7 @@ fn load_reports_every_config_error() {
     assert_located(&diagnostics[0], &fx.root, 4, &[1]);
     assert_eq!(diagnostics[0].message, "unknown key `first`");
     assert_located(&diagnostics[1], &fx.root, 6, &[2]);
-    assert_eq!(diagnostics[1].message, "missing `data`");
+    assert_eq!(diagnostics[1].message, "missing `data` or `asm`");
     assert_located(&diagnostics[2], &fx.root, 12, &[1]);
     assert_eq!(diagnostics[2].message, "unknown key `second`");
 }
