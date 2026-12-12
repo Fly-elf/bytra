@@ -82,6 +82,8 @@ fn patch_def(
     let mut signature = None;
     let mut offset = 0;
     let mut data = None;
+    let mut asm = None;
+    let mut content_keys: Vec<(&str, Range<usize>)> = Vec::new();
     let mut matches = Matches::All;
     let mut skip_unmatched = false;
 
@@ -112,7 +114,14 @@ fn patch_def(
             }
             "signature" => push(parse_signature(value, span).map(|s| signature = Some(s))),
             "offset" => push(parse_offset(value, span).map(|o| offset = o)),
-            "data" => push(parse_data(value, span).map(|d| data = Some(d))),
+            "data" => {
+                content_keys.push(("data", key.span()));
+                push(parse_data(value, span).map(|d| data = Some(d)));
+            }
+            "asm" => {
+                content_keys.push(("asm", key.span()));
+                push(parse_asm(value, span).map(|a| asm = Some(a)));
+            }
             "matches" => push(parse_matches(value, span).map(|m| matches = m)),
             "skip_unmatched" => match value {
                 DeValue::Boolean(flag) => skip_unmatched = *flag,
@@ -137,7 +146,19 @@ fn patch_def(
         }
     };
     present(table.contains_key("signature"), "signature", errors);
-    present(table.contains_key("data"), "data", errors);
+    match content_keys.as_slice() {
+        [] => errors.push(error_at(name.span.clone(), ConfigErrorKind::MissingContent)),
+        [_, (_, second), ..] => {
+            errors.push(error_at(second.clone(), ConfigErrorKind::ContentConflict))
+        }
+        _ => {}
+    }
+    if let Some((_, span)) = content_keys.iter().find(|(key, _)| *key == "asm")
+        && arch.is_none()
+        && !table.contains_key("arch")
+    {
+        errors.push(error_at(span.clone(), ConfigErrorKind::AsmNeedsArch));
+    }
 
     if errors.len() > before {
         return None;
@@ -149,7 +170,11 @@ fn patch_def(
         area,
         signature: signature?,
         offset,
-        content: Content::Data(data?),
+        content: match (data, asm) {
+            (Some(bytes), _) => Content::Data(bytes),
+            (None, Some(source)) => Content::Asm(source),
+            (None, None) => return None,
+        },
         matches,
         skip_unmatched,
     })
@@ -318,9 +343,18 @@ fn parse_data(value: &DeValue<'_>, span: Range<usize>) -> Result<Vec<u8>, Config
     Ok(bytes)
 }
 
-#[expect(dead_code, unused_variables, reason = "skeleton")]
 fn parse_asm(value: &DeValue<'_>, span: Range<usize>) -> Result<Located<String>, ConfigError> {
-    todo!()
+    if matches!(value, DeValue::Table(_)) {
+        return Err(error_at(span, ConfigErrorKind::TableValueUnsupported));
+    }
+    let text = string(value, span.clone(), "asm")?;
+    if text.starts_with('@') {
+        return Err(error_at(span, ConfigErrorKind::FileValueUnsupported));
+    }
+    Ok(Located {
+        value: text.to_owned(),
+        span,
+    })
 }
 
 fn parse_matches(value: &DeValue<'_>, span: Range<usize>) -> Result<Matches, ConfigError> {

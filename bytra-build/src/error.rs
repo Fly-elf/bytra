@@ -39,7 +39,6 @@ pub(crate) struct ConfigError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum ConfigErrorKind {
     #[error("{0}")]
     Syntax(String),

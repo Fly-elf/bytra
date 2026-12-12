@@ -19,7 +19,6 @@ pub(crate) struct PatchDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Content {
     Data(Vec<u8>),
     Asm(Spanned<String>),
