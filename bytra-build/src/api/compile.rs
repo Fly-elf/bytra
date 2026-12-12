@@ -1,3 +1,12 @@
+//! The `compile` flow.
+//!
+//! `compile` loads the patch set: the config is parsed, then each scope's rules are compiled,
+//! and every diagnostic from both stages is collected. Any diagnostic makes it return an error
+//! before generating or writing anything. Otherwise it generates the module, which validates the
+//! patch names (invalid or colliding) only now; a name error also returns before anything is
+//! written. Otherwise it writes the module, with the compiled rules, under `$OUT_DIR/bytra/`, and
+//! asks cargo to rerun the build script when the patch file changes.
+
 use std::{
     env, fs, io,
     path::{Path, PathBuf},

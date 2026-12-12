@@ -1,3 +1,11 @@
+//! The `apply` flow.
+//!
+//! `apply` maps the target and parses its Mach-O slices, then resolves every patch: each scope
+//! is scanned once and a failing patch is collected, not raised. If any patch failed, `apply`
+//! returns them all and writes nothing. Otherwise it writes the result: with `out` set, to a
+//! staged file that is committed over `out` only after the write succeeds; without it, in place
+//! on the target, after the map is released so the file is no longer borrowed.
+
 use std::path::PathBuf;
 
 use super::private::{Area, Scope};
