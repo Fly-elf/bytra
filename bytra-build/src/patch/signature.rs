@@ -1,0 +1,179 @@
+use std::{collections::HashMap, ops::Range};
+
+use super::Scope;
+use super::failures::{Failures, at};
+use super::place::Places;
+use crate::config::Signature;
+use crate::diagnostic::Location;
+use crate::error::CutError;
+use crate::rules::{self, Body, CutRule, Rule, YarFile};
+use log::debug;
+
+pub(super) type Yars<'a> = HashMap<usize, Option<YarFile<'a>>>;
+
+pub(super) struct RuleSource {
+    ident: String,
+    span: Range<usize>,
+    kind: RuleKind,
+}
+
+enum RuleKind {
+    Pattern(String),
+    Cut { rule: CutRule, origin: Origin },
+}
+
+enum Origin {
+    Value(String),
+    File(usize),
+}
+
+impl RuleSource {
+    fn location(&self, places: Places<'_>, offset: Option<usize>) -> Location {
+        match &self.kind {
+            RuleKind::Pattern(_) => places.value(&self.span),
+            RuleKind::Cut { rule, origin } => {
+                let offset = rule.source_offset(offset.unwrap_or(0));
+                match origin {
+                    Origin::Value(text) => places.in_value(&self.span, text, offset),
+                    Origin::File(index) => places.in_file(*index, offset),
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn parse_yars<'a>(
+    places: Places<'a>,
+    indices: impl Iterator<Item = usize>,
+    failures: &mut Failures,
+) -> Yars<'a> {
+    let mut yars = Yars::new();
+    for index in indices {
+        yars.entry(index)
+            .or_insert_with(|| parse_yar(places, index, failures));
+    }
+    yars
+}
+
+fn parse_yar<'a>(places: Places<'a>, index: usize, failures: &mut Failures) -> Option<YarFile<'a>> {
+    let text = places.files.text(index).ok()?;
+    match YarFile::parse(text) {
+        Ok(yar) => Some(yar),
+        Err(errors) => {
+            failures.extend(errors.iter().map(|error| {
+                let offset = error.span.as_ref().map_or(0, |span| span.start);
+                at(places.in_file(index, offset), error.to_string())
+            }));
+            None
+        }
+    }
+}
+
+fn cut_failure(
+    error: &CutError,
+    value: &Range<usize>,
+    places: Places<'_>,
+    inside: impl Fn(usize) -> Location,
+) -> crate::diagnostic::Diagnostic {
+    let location = match &error.span {
+        Some(span) => inside(span.start),
+        None => places.value(value),
+    };
+    at(location, error.to_string())
+}
+
+pub(super) fn rule_source(
+    places: Places<'_>,
+    yars: &Yars<'_>,
+    signature: Signature,
+    file: Option<usize>,
+    ident: &str,
+    failures: &mut Failures,
+) -> Option<RuleSource> {
+    let ident = ident.to_owned();
+    match signature {
+        Signature::Pattern(pattern) => Some(RuleSource {
+            ident,
+            span: pattern.span,
+            kind: RuleKind::Pattern(pattern.value),
+        }),
+        Signature::Rule(text) => {
+            let inside = |offset| places.in_value(&text.span, &text.value, offset);
+            let cut = match YarFile::parse(&text.value) {
+                Ok(yar) => yar.cut(None, &ident).map_err(|error| vec![error]),
+                Err(errors) => Err(errors),
+            };
+            match cut {
+                Ok(rule) => Some(RuleSource {
+                    ident,
+                    span: text.span,
+                    kind: RuleKind::Cut {
+                        rule,
+                        origin: Origin::Value(text.value),
+                    },
+                }),
+                Err(errors) => {
+                    failures.extend(
+                        errors
+                            .iter()
+                            .map(|error| cut_failure(error, &text.span, places, inside)),
+                    );
+                    None
+                }
+            }
+        }
+        Signature::File { path, rule } => {
+            let index = file.expect("signature files are read before the patches");
+            if let Err(message) = places.files.text(index) {
+                failures.file(index, at(places.value(&path.span), message));
+                return None;
+            }
+            let yar = yars.get(&index)?.as_ref()?;
+            match yar.cut(rule.as_deref(), &ident) {
+                Ok(cut) => Some(RuleSource {
+                    ident,
+                    span: path.span,
+                    kind: RuleKind::Cut {
+                        rule: cut,
+                        origin: Origin::File(index),
+                    },
+                }),
+                Err(error) => {
+                    failures.push(cut_failure(&error, &path.span, places, |offset| {
+                        places.in_file(index, offset)
+                    }));
+                    None
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn compile_scope(
+    index: usize,
+    scope: &mut Scope,
+    sources: &[RuleSource],
+    places: Places<'_>,
+    failures: &mut Failures,
+) {
+    let rules: Vec<_> = sources
+        .iter()
+        .map(|rule| Rule {
+            ident: &rule.ident,
+            body: match &rule.kind {
+                RuleKind::Pattern(pattern) => Body::Pattern(pattern),
+                RuleKind::Cut { rule, .. } => Body::Source(&rule.text),
+            },
+        })
+        .collect();
+    match rules::compile(&rules) {
+        Ok(blob) => {
+            debug!("scope {index}: compiled rules, {} bytes", blob.len());
+            scope.rules = blob;
+        }
+        Err(errors) => failures.extend(errors.iter().map(|error| {
+            let location = sources[error.rule].location(places, error.offset);
+            at(location, error.to_string())
+        })),
+    }
+}

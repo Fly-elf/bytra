@@ -441,9 +441,13 @@ mod config {
 }
 
 mod patch {
+    mod content;
+    mod failures;
     mod files;
     mod model;
+    mod place;
     mod set;
+    mod signature;
 
     pub(crate) use model::{Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
