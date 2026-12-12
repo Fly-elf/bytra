@@ -1,9 +1,18 @@
 use std::ptr;
 
+#[expect(
+    clippy::duplicate_mod,
+    reason = "the layer tests share the synthetic Mach-O builder"
+)]
+#[path = "../../../tests/support/macho.rs"]
+mod synth;
+
+use synth::*;
+
 use super::{Resolved, Scan, resolve};
-use crate::api::private::{Area, Place, Scope, Select, Variant, leaf};
+use crate::api::private::{Area, Locator, Place, Scope, Select, Variant, leaf};
 use crate::api::{Entry, Matches, Patch, Status};
-use crate::macho::{Arch, Family, Slice};
+use crate::macho::{Arch, Family, Slice, parse};
 use crate::scan::Hit;
 use crate::{PatchError, PatchErrorKind};
 
@@ -30,19 +39,55 @@ fn exact(arch: Arch) -> &'static Scope {
     scope(Select::Exact(arch), Area::Whole)
 }
 
-fn variant(scope: &'static Scope, rule: &'static str) -> Variant {
-    Variant {
+// A signature variant; struct update keeps the cases short.
+struct Sig {
+    scope: &'static Scope,
+    rule: &'static str,
+    offset: i64,
+    data: &'static [u8],
+    matches: Matches,
+    skip_unmatched: bool,
+    expect: Option<&'static [u8]>,
+}
+
+impl From<Sig> for Variant {
+    fn from(sig: Sig) -> Variant {
+        Variant {
+            select: sig.scope.select,
+            locator: Locator::Signature {
+                scope: sig.scope,
+                rule: sig.rule,
+                offset: sig.offset,
+                matches: sig.matches,
+                skip_unmatched: sig.skip_unmatched,
+            },
+            data: sig.data,
+            expect: sig.expect,
+        }
+    }
+}
+
+fn variant(scope: &'static Scope, rule: &'static str) -> Sig {
+    Sig {
         scope,
         rule,
         offset: 0,
         data: &[0x90],
         matches: Matches::All,
         skip_unmatched: false,
+        expect: None,
     }
 }
 
-fn patch(name: &'static str, variant: Variant) -> &'static Patch {
-    Box::leak(Box::new(leaf(name, Vec::leak(vec![variant]))))
+fn patch(name: &'static str, variant: impl Into<Variant>) -> &'static Patch {
+    Box::leak(Box::new(leaf(name, Vec::leak(vec![variant.into()]))))
+}
+
+fn scope_of(variant: &Variant) -> &'static Scope {
+    match variant.locator {
+        Locator::Signature { scope, .. } => scope,
+        Locator::Address(_) => panic!("an address variant has no scope"),
+    }
 }
 
 fn hits(found: &[(&str, usize)]) -> Scan {
@@ -68,15 +113,28 @@ fn fat() -> Vec<Slice> {
     ]
 }
 
+// Large enough for every slice the signature-only cases use; those never read it.
+static ZEROS: [u8; 0x5000] = [0; 0x5000];
+
 // Runs `resolve`, answering each requested slice with `answer(scope, index)` and recording every `scan` call.
 fn run(
     patches: &[&Patch],
     slices: &[Slice],
     skip_unmatched: bool,
+    answer: impl FnMut(&Scope, usize) -> Scan,
+) -> (Result<Resolved, Vec<PatchError>>, Calls) {
+    run_on(patches, slices, &ZEROS, skip_unmatched, answer)
+}
+
+fn run_on(
+    patches: &[&Patch],
+    slices: &[Slice],
+    bytes: &[u8],
+    skip_unmatched: bool,
     mut answer: impl FnMut(&Scope, usize) -> Scan,
 ) -> (Result<Resolved, Vec<PatchError>>, Calls) {
     let mut calls = Vec::new();
-    let result = resolve(patches, slices, skip_unmatched, |scope, indices| {
+    let result = resolve(patches, slices, bytes, skip_unmatched, |scope, indices| {
         calls.push((ptr::from_ref(scope), indices.to_vec()));
         indices.iter().map(|&index| answer(scope, index)).collect()
     });
@@ -304,7 +362,7 @@ fn missing_area_is_an_error_even_with_skip_enabled() {
     for (patcher_skip, variant_skip) in [(true, false), (false, true)] {
         let p = patch(
             "p",
-            Variant {
+            Sig {
                 skip_unmatched: variant_skip,
                 ..variant(
                     scope(Select::Any, Area::Places(&[Place::Segment("__TEXT")])),
@@ -384,7 +442,7 @@ fn matches_decide_the_count_and_the_hits_written() {
         let case = format!("{matches:?} with hits {found:x?}");
         let p = patch(
             "p",
-            Variant {
+            Sig {
                 matches,
                 ..variant(any(), "p0")
             },
@@ -430,7 +488,7 @@ fn matches_decide_the_count_and_the_hits_written() {
 fn hits_of_other_rules_are_not_counted() {
     let p = patch(
         "p",
-        Variant {
+        Sig {
             matches: Matches::Exactly(1),
             ..variant(any(), "p0")
         },
@@ -454,7 +512,7 @@ fn unmatched_slice_is_skipped_when_either_skip_flag_is_set() {
                 format!("{matches:?}, patcher skip {patcher_skip}, variant skip {variant_skip}");
             let p = patch(
                 "p",
-                Variant {
+                Sig {
                     matches,
                     skip_unmatched: variant_skip,
                     ..variant(any(), "p0")
@@ -476,7 +534,7 @@ fn unmatched_slice_is_skipped_when_either_skip_flag_is_set() {
 fn skip_does_not_excuse_a_wrong_nonzero_count() {
     let p = patch(
         "p",
-        Variant {
+        Sig {
             matches: Matches::Exactly(2),
             skip_unmatched: true,
             ..variant(any(), "p0")
@@ -529,7 +587,7 @@ fn write_starts_at_the_hit_plus_the_offset() {
     for (hit, offset, start) in cases {
         let p = patch(
             "p",
-            Variant {
+            Sig {
                 offset,
                 data: &[0xaa, 0xbb],
                 ..variant(exact(Arch::Arm64), "p0")
@@ -586,7 +644,7 @@ fn write_outside_the_slice_is_out_of_bounds_at_its_absolute_start() {
     for (case, slice, hit, offset, start) in cases {
         let p = patch(
             "p",
-            Variant {
+            Sig {
                 offset,
                 data: &[0, 0, 0, 0],
                 ..variant(any(), "p0")
@@ -609,7 +667,7 @@ fn write_outside_the_slice_is_out_of_bounds_at_its_absolute_start() {
 fn out_of_bounds_hit_fails_alone_beside_an_in_bounds_one() {
     let p = patch(
         "p",
-        Variant {
+        Sig {
             data: &[0, 0, 0, 0],
             ..variant(any(), "p0")
         },
@@ -631,14 +689,14 @@ fn out_of_bounds_hit_fails_alone_beside_an_in_bounds_one() {
 fn writes_are_sorted_by_offset_across_patches_and_slices() {
     let a = patch(
         "a",
-        Variant {
+        Sig {
             data: &[0xaa],
             ..variant(exact(Arch::Arm64), "p0")
         },
     );
     let b = patch(
         "b",
-        Variant {
+        Sig {
             data: &[0xbb],
             ..variant(any(), "p0")
         },
@@ -646,7 +704,7 @@ fn writes_are_sorted_by_offset_across_patches_and_slices() {
     let slices = fat();
     let (result, _) = run(&[a, b], &slices, false, |scope, index| {
         let start = slices[index].range.start;
-        if ptr::eq(scope, a.variants[0].scope) {
+        if ptr::eq(scope, scope_of(&a.variants[0])) {
             hits(&[("p0", start + 0x30)])
         } else {
             hits(&[("p0", start + 0x20), ("p0", start + 0x40)])
@@ -676,14 +734,14 @@ fn pair(
     let patches = [
         patch(
             first.0,
-            Variant {
+            Sig {
                 data: first.2,
                 ..variant(shared, "p0")
             },
         ),
         patch(
             second.0,
-            Variant {
+            Sig {
                 data: second.2,
                 ..variant(shared, "p1")
             },
@@ -767,7 +825,7 @@ fn overlap_on_an_equal_start_lands_on_the_later_patch() {
 fn overlapping_hits_of_one_patch_name_the_patch_itself() {
     let p = patch(
         "p",
-        Variant {
+        Sig {
             data: &[0, 0, 0, 0],
             ..variant(any(), "p0")
         },
@@ -785,21 +843,21 @@ fn overlaps_of_one_write_come_in_the_input_order_of_the_other_writes() {
     let patches = [
         patch(
             "a",
-            Variant {
+            Sig {
                 data: &[0; 6],
                 ..variant(shared, "p0")
             },
         ),
         patch(
             "b",
-            Variant {
+            Sig {
                 data: &[1; 8],
                 ..variant(shared, "p1")
             },
         ),
         patch(
             "w",
-            Variant {
+            Sig {
                 data: &[2; 2],
                 ..variant(shared, "p2")
             },
@@ -825,28 +883,28 @@ fn every_intersecting_pair_gives_one_overlap() {
     let patches = [
         patch(
             "a",
-            Variant {
+            Sig {
                 data: &[0; 8],
                 ..variant(shared, "p0")
             },
         ),
         patch(
             "b",
-            Variant {
+            Sig {
                 data: &[1; 4],
                 ..variant(shared, "p1")
             },
         ),
         patch(
             "c",
-            Variant {
+            Sig {
                 data: &[2; 1],
                 ..variant(shared, "p2")
             },
         ),
         patch(
             "d",
-            Variant {
+            Sig {
                 data: &[3; 2],
                 ..variant(shared, "p3")
             },
@@ -873,7 +931,7 @@ fn errors_come_per_patch_and_slice_then_overlaps_by_offset() {
     let quad = |name, rule| {
         patch(
             name,
-            Variant {
+            Sig {
                 data: &[0, 0, 0, 0],
                 ..variant(arm, rule)
             },
@@ -885,7 +943,7 @@ fn errors_come_per_patch_and_slice_then_overlaps_by_offset() {
         patch("b", variant(segment, "p0")),
         patch(
             "a",
-            Variant {
+            Sig {
                 data: &[0, 0, 0, 0],
                 ..variant(whole, "p0")
             },
@@ -969,4 +1027,810 @@ fn report_lists_patches_in_input_order_by_slice_in_file_order() {
         ]
     );
     assert_eq!(offsets(&resolved), vec![0x10, 0x1010, 0x1020]);
+}
+
+// Address and `expect` cases run on parsed synthetic images, so `Slice::map` is the real one.
+
+const BASE: u64 = 0x1_0000_0000;
+// `__BYTRA`: virtual address far from its file offset (0x3000).
+const BYTRA: u64 = 0x1_0010_0000;
+const IMAGE: usize = 0x4000;
+
+// `__TEXT` 0..0x2000 at BASE; `__DATA` file 0x2000..0x3000 at BASE+0x2000 with a zerofill tail up to
+// BASE+0x5000; `__BYTRA` file 0x3000..0x4000 at BYTRA.
+fn layout(cpu_type: u32, cpu_subtype: u32) -> Thin64 {
+    Thin64::new(cpu_type, cpu_subtype, IMAGE)
+        .segment_vm("__PAGEZERO", (0, BASE), (0, 0), vec![])
+        .segment_vm("__TEXT", (BASE, 0x2000), (0, 0x2000), vec![])
+        .segment_vm("__DATA", (BASE + 0x2000, 0x3000), (0x2000, 0x1000), vec![])
+        .segment_vm("__BYTRA", (BYTRA, 0x1000), (0x3000, 0x1000), vec![])
+}
+
+type Plants<'a> = &'a [(usize, &'a [u8])];
+
+fn image(cpu_type: u32, cpu_subtype: u32, plants: Plants) -> Vec<u8> {
+    plants
+        .iter()
+        .fold(layout(cpu_type, cpu_subtype), |image, &(at, bytes)| {
+            image.plant(at, bytes)
+        })
+        .build()
+}
+
+// A thin arm64 file and its slices; `plants` are file offsets.
+fn mapped_thin(plants: Plants) -> (Vec<u8>, Vec<Slice>) {
+    let bytes = image(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, plants);
+    let slices = parse(&bytes).unwrap();
+    assert_eq!(slices.len(), 1);
+    (bytes, slices)
+}
+
+// A fat file of an arm64 then an x86_64 slice; each slice's `plants` are offsets inside it.
+fn mapped_fat(arm64: Plants, x86_64: Plants) -> (Vec<u8>, Vec<Slice>) {
+    let (bytes, _) = Fat::new_32()
+        .slice(
+            CPU_TYPE_ARM64,
+            CPU_SUBTYPE_ARM64_ALL,
+            image(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, arm64),
+        )
+        .slice(
+            CPU_TYPE_X86_64,
+            CPU_SUBTYPE_X86_64_ALL,
+            image(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL, x86_64),
+        )
+        .build();
+    let slices = parse(&bytes).unwrap();
+    assert_eq!(archs_of(&slices), [Arch::Arm64, Arch::X86_64]);
+    (bytes, slices)
+}
+
+fn archs_of(slices: &[Slice]) -> Vec<Arch> {
+    slices.iter().map(|slice| slice.arch).collect()
+}
+
+fn at(address: u64, data: &'static [u8]) -> Variant {
+    Variant {
+        select: Select::Any,
+        locator: Locator::Address(address),
+        data,
+        expect: None,
+    }
+}
+
+fn expecting(variant: Variant, expect: &'static [u8]) -> Variant {
+    Variant {
+        expect: Some(expect),
+        ..variant
+    }
+}
+
+fn selecting(variant: Variant, select: Select) -> Variant {
+    Variant { select, ..variant }
+}
+
+fn patch_of(name: &'static str, variants: Vec<Variant>) -> &'static Patch {
+    Box::leak(Box::new(leaf(name, Vec::leak(variants))))
+}
+
+fn only_address(
+    patches: &[&Patch],
+    bytes: &[u8],
+    slices: &[Slice],
+) -> Result<Resolved, Vec<PatchError>> {
+    let (result, calls) = run_on(patches, slices, bytes, false, |_, _| unreachable!());
+    assert!(calls.is_empty(), "address patches scan nothing");
+    result
+}
+
+fn arm64_error(patch: &'static str, kind: PatchErrorKind) -> PatchError {
+    error(patch, Some(Arch::Arm64), kind)
+}
+
+fn mismatch(offset: u64, expected: &'static [u8], found: &[u8]) -> PatchErrorKind {
+    PatchErrorKind::ExpectMismatch {
+        offset,
+        expected,
+        found: found.to_vec(),
+    }
+}
+
+#[test]
+fn address_writes_at_the_file_offset_of_its_segment() {
+    let cases: [(u64, u64); 6] = [
+        (BASE, 0),
+        (BASE + 0x1234, 0x1234),
+        (BASE + 0x2000, 0x2000),
+        (BASE + 0x2ff0, 0x2ff0),
+        (BYTRA, 0x3000),
+        (BYTRA + 0xffc, 0x3ffc),
+    ];
+    let (bytes, slices) = mapped_thin(&[]);
+    for (address, offset) in cases {
+        let p = patch("p", at(address, &[1, 2, 3, 4]));
+        let resolved = ok(only_address(&[p], &bytes, &slices));
+        assert_eq!(
+            resolved.report.entries,
+            vec![entry("p", Arch::Arm64, applied(1))],
+            "{address:#x}"
+        );
+        assert_eq!(
+            writes(&resolved),
+            vec![(offset, &[1, 2, 3, 4][..])],
+            "{address:#x}"
+        );
+    }
+}
+
+#[test]
+fn address_is_resolved_in_every_selected_slice_at_its_own_file_offset() {
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let (first, second) = (slices[0].range.start as u64, slices[1].range.start as u64);
+    let cases = [
+        (Select::Any, vec![0, 1]),
+        (Select::Family(Family::Arm64), vec![0]),
+        (Select::Exact(Arch::X86_64), vec![1]),
+    ];
+    for (select, selected) in cases {
+        let p = patch("p", selecting(at(BYTRA + 0x10, &[7]), select));
+        let resolved = ok(only_address(&[p], &bytes, &slices));
+        let expected: Vec<Entry> = selected
+            .iter()
+            .map(|&index| entry("p", slices[index].arch, applied(1)))
+            .collect();
+        assert_eq!(resolved.report.entries, expected, "{select:?}");
+        let starts = [first, second];
+        let expected: Vec<(u64, &[u8])> = selected
+            .iter()
+            .map(|&index| (starts[index] + 0x3010, &[7][..]))
+            .collect();
+        assert_eq!(writes(&resolved), expected, "{select:?}");
+    }
+}
+
+#[test]
+fn variants_of_one_patch_map_each_through_the_slice_they_select() {
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let p = patch_of(
+        "p",
+        vec![
+            selecting(at(BYTRA + 0x10, &[1]), Select::Exact(Arch::Arm64)),
+            selecting(at(BASE + 0x100, &[2]), Select::Exact(Arch::X86_64)),
+        ],
+    );
+    let resolved = ok(only_address(&[p], &bytes, &slices));
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("p", Arch::Arm64, applied(1)),
+            entry("p", Arch::X86_64, applied(1)),
+        ]
+    );
+    let second = slices[1].range.start as u64;
+    assert_eq!(
+        writes(&resolved),
+        vec![(0x4000 + 0x3010, &[1][..]), (second + 0x100, &[2][..])]
+    );
+}
+
+#[test]
+fn address_outside_every_segments_file_bytes_is_unmapped() {
+    let addresses = [
+        // `__PAGEZERO`, which has no file bytes, and the byte before `__TEXT`.
+        0,
+        0x10,
+        BASE - 1,
+        // The zerofill tail of `__DATA`, from its first to its last byte.
+        BASE + 0x3000,
+        BASE + 0x4fff,
+        // The gap before `__BYTRA` and the first byte after it.
+        BASE + 0x5000,
+        BYTRA - 1,
+        BYTRA + 0x1000,
+        u64::MAX,
+    ];
+    let (bytes, slices) = mapped_thin(&[]);
+    for skip in [false, true] {
+        for address in addresses {
+            let p = patch("p", at(address, &[1]));
+            let (result, _) = run_on(&[p], &slices, &bytes, skip, |_, _| unreachable!());
+            assert_eq!(
+                errors(result),
+                vec![arm64_error("p", PatchErrorKind::Unmapped { address })],
+                "{address:#x}, patcher skip {skip}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unmapped_address_fails_the_patch_alone_and_names_every_slice() {
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let good = patch("good", at(BYTRA, &[1]));
+    let lost = patch("lost", at(BASE + 0x4000, &[1]));
+    assert_eq!(
+        errors(only_address(&[good, lost], &bytes, &slices)),
+        vec![
+            error(
+                "lost",
+                Some(Arch::Arm64),
+                PatchErrorKind::Unmapped {
+                    address: BASE + 0x4000
+                }
+            ),
+            error(
+                "lost",
+                Some(Arch::X86_64),
+                PatchErrorKind::Unmapped {
+                    address: BASE + 0x4000
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn address_write_must_stay_inside_its_slice() {
+    // On the thin file the slice is the whole file.
+    let (bytes, slices) = mapped_thin(&[]);
+    let p = patch("p", at(BYTRA + 0xffe, &[1, 2, 3, 4]));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::OutOfBounds { offset: 0x3ffe }
+        )]
+    );
+
+    // In a fat file the bytes past a slice may exist, but belong to the next one.
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let p = patch("p", at(BYTRA + 0xffe, &[1, 2, 3, 4]));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![
+            error(
+                "p",
+                Some(Arch::Arm64),
+                PatchErrorKind::OutOfBounds { offset: 0x7ffe }
+            ),
+            error(
+                "p",
+                Some(Arch::X86_64),
+                PatchErrorKind::OutOfBounds { offset: 0xbffe }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn address_write_ending_exactly_at_the_slice_end_is_in_bounds() {
+    let (bytes, slices) = mapped_thin(&[]);
+    let p = patch("p", at(BYTRA + 0xffc, &[1, 2, 3, 4]));
+    let resolved = ok(only_address(&[p], &bytes, &slices));
+    assert_eq!(writes(&resolved), vec![(0x3ffc, &[1, 2, 3, 4][..])]);
+}
+
+#[test]
+fn address_write_running_past_its_segment_inside_the_slice_is_still_written() {
+    let cases = [
+        // `__TEXT` into the file bytes of `__DATA`, and `__DATA` into `__BYTRA`.
+        (BASE + 0x1ffe, 0x1ffe),
+        (BASE + 0x2ffe, 0x2ffe),
+    ];
+    let (bytes, slices) = mapped_thin(&[]);
+    for (address, offset) in cases {
+        let p = patch("p", at(address, &[1, 2, 3, 4]));
+        let resolved = ok(only_address(&[p], &bytes, &slices));
+        assert_eq!(
+            resolved.report.entries,
+            vec![entry("p", Arch::Arm64, applied(1))],
+            "{address:#x}"
+        );
+        assert_eq!(
+            writes(&resolved),
+            vec![(offset, &[1, 2, 3, 4][..])],
+            "{address:#x}"
+        );
+    }
+}
+
+type Case = (
+    &'static str,
+    &'static [u8],
+    &'static [u8],
+    &'static [u8],
+    Outcome,
+);
+
+enum Outcome {
+    Writes,
+    Already,
+    Mismatch(&'static [u8]),
+}
+
+#[test]
+fn expect_decides_between_writing_already_applied_and_a_mismatch() {
+    use Outcome::{Already, Mismatch, Writes};
+    const ZEROS4: &[u8] = &[0; 4];
+    const DATA4: &[u8] = &[1, 2, 3, 4];
+    let cases: [Case; 12] = [
+        ("bytes equal expect", &[], DATA4, ZEROS4, Writes),
+        ("bytes hold the data", DATA4, DATA4, ZEROS4, Already),
+        (
+            "bytes are neither",
+            &[9, 9, 9, 9],
+            DATA4,
+            ZEROS4,
+            Mismatch(&[9, 9, 9, 9]),
+        ),
+        (
+            "one byte of the expect differs",
+            &[0, 0, 0, 5],
+            DATA4,
+            ZEROS4,
+            Mismatch(&[0, 0, 0, 5]),
+        ),
+        (
+            "only part of the data is there",
+            &[1, 2, 3, 9],
+            DATA4,
+            &[0, 0],
+            Mismatch(&[1, 2]),
+        ),
+        (
+            "expect longer than data: equal",
+            &[],
+            &[1, 2],
+            &[0; 6],
+            Writes,
+        ),
+        (
+            "expect longer than data: data present",
+            &[1, 2, 7, 7, 7, 7],
+            &[1, 2],
+            &[0; 6],
+            Already,
+        ),
+        (
+            "expect longer than data: neither",
+            &[5, 5, 0, 0, 0, 0],
+            &[1, 2],
+            &[0; 6],
+            Mismatch(&[5, 5, 0, 0, 0, 0]),
+        ),
+        (
+            "expect shorter than data: equal",
+            &[0, 0, 8, 8],
+            DATA4,
+            &[0, 0],
+            Writes,
+        ),
+        (
+            "expect shorter than data: data present",
+            DATA4,
+            DATA4,
+            &[0, 0],
+            Already,
+        ),
+        (
+            "expect shorter than data: neither",
+            &[7, 7, 3, 4],
+            DATA4,
+            &[0, 0],
+            Mismatch(&[7, 7]),
+        ),
+        (
+            "expect starting like the data",
+            &[1, 2, 0, 0],
+            DATA4,
+            &[1, 2, 0, 0],
+            Writes,
+        ),
+    ];
+    for (case, present, data, expect, outcome) in cases {
+        let (bytes, slices) = mapped_thin(&[(0x3010, present)]);
+        let p = patch("p", expecting(at(BYTRA + 0x10, data), expect));
+        let result = only_address(&[p], &bytes, &slices);
+        match outcome {
+            Writes => {
+                let resolved = ok(result);
+                assert_eq!(
+                    resolved.report.entries,
+                    vec![entry("p", Arch::Arm64, applied(1))],
+                    "{case}"
+                );
+                assert_eq!(writes(&resolved), vec![(0x3010, data)], "{case}");
+            }
+            Already => {
+                let resolved = ok(result);
+                assert_eq!(
+                    resolved.report.entries,
+                    vec![entry("p", Arch::Arm64, Status::AlreadyApplied)],
+                    "{case}"
+                );
+                assert!(resolved.writes.is_empty(), "{case}");
+            }
+            Mismatch(found) => assert_eq!(
+                errors(result),
+                vec![arm64_error("p", mismatch(0x3010, expect, found))],
+                "{case}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn expect_range_must_stay_inside_the_slice_even_when_the_data_does() {
+    let (bytes, slices) = mapped_thin(&[]);
+    let p = patch("p", expecting(at(BYTRA + 0xffe, &[1, 2]), &[0, 0, 0, 0]));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::OutOfBounds { offset: 0x3ffe }
+        )]
+    );
+
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let p = patch(
+        "p",
+        selecting(
+            expecting(at(BYTRA + 0xffe, &[1, 2]), &[0, 0, 0, 0]),
+            Select::Exact(Arch::Arm64),
+        ),
+    );
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::OutOfBounds { offset: 0x7ffe }
+        )]
+    );
+}
+
+#[test]
+fn data_range_must_stay_inside_the_slice_even_when_the_expect_does() {
+    let (bytes, slices) = mapped_thin(&[]);
+    let p = patch("p", expecting(at(BYTRA + 0xffe, &[1, 2, 3, 4]), &[0, 0]));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::OutOfBounds { offset: 0x3ffe }
+        )]
+    );
+}
+
+#[test]
+fn expect_is_checked_before_a_write_that_crosses_its_segment() {
+    let (bytes, slices) = mapped_thin(&[(0x1ffe, &[9, 9, 9, 9])]);
+    let p = patch("p", expecting(at(BASE + 0x1ffe, &[1, 2, 3, 4]), &[0; 4]));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![arm64_error("p", mismatch(0x1ffe, &[0; 4], &[9, 9, 9, 9]))]
+    );
+}
+
+// Signature cases read the bytes at each hit plus the offset.
+fn sig_slices() -> Vec<Slice> {
+    vec![Slice::new(Arch::Arm64, 0..0x1000)]
+}
+
+fn sig_bytes(plants: Plants) -> Vec<u8> {
+    let mut bytes = vec![0; 0x1000];
+    for &(at, planted) in plants {
+        bytes[at..at + planted.len()].copy_from_slice(planted);
+    }
+    bytes
+}
+
+fn expecting_sig(offset: i64, data: &'static [u8], expect: &'static [u8]) -> Sig {
+    Sig {
+        offset,
+        data,
+        expect: Some(expect),
+        ..variant(any(), "p0")
+    }
+}
+
+fn run_sig(
+    patches: &[&Patch],
+    bytes: &[u8],
+    found: &'static [usize],
+) -> Result<Resolved, Vec<PatchError>> {
+    run_on(patches, &sig_slices(), bytes, false, |_, _| {
+        Scan::Hits(
+            found
+                .iter()
+                .map(|&offset| Hit {
+                    rule: "p0".to_owned(),
+                    offset,
+                })
+                .collect(),
+        )
+    })
+    .0
+}
+
+#[test]
+fn signature_write_is_checked_against_expect_at_the_hit_plus_the_offset() {
+    let p = patch("p", expecting_sig(4, &[1, 2], &[0, 0]));
+
+    let resolved = ok(run_sig(&[p], &sig_bytes(&[]), &[0x10]));
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, applied(1))]
+    );
+    assert_eq!(writes(&resolved), vec![(0x14, &[1, 2][..])]);
+
+    let resolved = ok(run_sig(&[p], &sig_bytes(&[(0x14, &[1, 2])]), &[0x10]));
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, Status::AlreadyApplied)]
+    );
+    assert!(resolved.writes.is_empty());
+
+    // The bytes at the hit itself are not the ones checked.
+    let result = run_sig(
+        &[p],
+        &sig_bytes(&[(0x10, &[5, 5]), (0x14, &[7, 8])]),
+        &[0x10],
+    );
+    assert_eq!(
+        errors(result),
+        vec![arm64_error("p", mismatch(0x14, &[0, 0], &[7, 8]))]
+    );
+}
+
+#[test]
+fn signature_expect_beyond_the_slice_end_is_out_of_bounds() {
+    let p = patch("p", expecting_sig(0, &[1, 2], &[0; 8]));
+    assert_eq!(
+        errors(run_sig(&[p], &sig_bytes(&[]), &[0xffc])),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::OutOfBounds { offset: 0xffc }
+        )]
+    );
+}
+
+#[test]
+fn signature_expect_below_the_slice_start_is_out_of_bounds() {
+    let p = patch("p", expecting_sig(-0x20, &[1, 2], &[0, 0]));
+    assert_eq!(
+        errors(run_sig(&[p], &sig_bytes(&[]), &[0x10])),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::OutOfBounds { offset: -0x10 }
+        )]
+    );
+}
+
+#[test]
+fn matches_are_a_mix_of_writes_and_already_applied_ones() {
+    let p = patch("p", expecting_sig(0, &[1, 2], &[0, 0]));
+    let bytes = sig_bytes(&[(0x20, &[1, 2])]);
+    let resolved = ok(run_sig(&[p], &bytes, &[0x10, 0x20, 0x30]));
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, applied(2))]
+    );
+    assert_eq!(
+        writes(&resolved),
+        vec![(0x10, &[1, 2][..]), (0x30, &[1, 2][..])]
+    );
+}
+
+#[test]
+fn patch_is_already_applied_when_every_match_is() {
+    let p = patch("p", expecting_sig(0, &[1, 2], &[0, 0]));
+    let bytes = sig_bytes(&[(0x10, &[1, 2]), (0x20, &[1, 2])]);
+    let resolved = ok(run_sig(&[p], &bytes, &[0x20, 0x10]));
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, Status::AlreadyApplied)]
+    );
+    assert!(resolved.writes.is_empty());
+}
+
+#[test]
+fn every_mismatching_match_is_an_error_in_offset_order() {
+    let p = patch("p", expecting_sig(0, &[1, 2], &[0, 0]));
+    let bytes = sig_bytes(&[(0x10, &[8, 8]), (0x20, &[1, 2]), (0x30, &[9, 0])]);
+    assert_eq!(
+        errors(run_sig(&[p], &bytes, &[0x30, 0x20, 0x10])),
+        vec![
+            arm64_error("p", mismatch(0x10, &[0, 0], &[8, 8])),
+            arm64_error("p", mismatch(0x30, &[0, 0], &[9, 0])),
+        ]
+    );
+}
+
+#[test]
+fn first_match_decides_the_status_of_a_first_patch() {
+    let first = |expect| Sig {
+        matches: Matches::First,
+        ..expecting_sig(0, &[1, 2], expect)
+    };
+    let bytes = sig_bytes(&[(0x10, &[1, 2])]);
+    let resolved = ok(run_sig(
+        &[patch("p", first(&[0, 0]))],
+        &bytes,
+        &[0x30, 0x10],
+    ));
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, Status::AlreadyApplied)]
+    );
+    assert!(resolved.writes.is_empty());
+}
+
+#[test]
+fn match_count_is_checked_before_expect() {
+    let p = patch(
+        "p",
+        Sig {
+            matches: Matches::Exactly(2),
+            ..expecting_sig(0, &[1, 2], &[0, 0])
+        },
+    );
+    let bytes = sig_bytes(&[(0x10, &[1, 2])]);
+    assert_eq!(
+        errors(run_sig(&[p], &bytes, &[0x10])),
+        vec![arm64_error(
+            "p",
+            PatchErrorKind::MatchCount {
+                expected: Matches::Exactly(2),
+                found: 1
+            }
+        )]
+    );
+}
+
+#[test]
+fn without_expect_identical_bytes_are_written_again() {
+    let p = patch(
+        "p",
+        Sig {
+            data: &[1, 2],
+            ..variant(any(), "p0")
+        },
+    );
+    let resolved = ok(run_sig(&[p], &sig_bytes(&[(0x10, &[1, 2])]), &[0x10]));
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, applied(1))]
+    );
+    assert_eq!(writes(&resolved), vec![(0x10, &[1, 2][..])]);
+}
+
+#[test]
+fn an_already_applied_write_takes_no_part_in_the_overlap_check() {
+    let shared = any();
+    let a = patch(
+        "a",
+        Sig {
+            data: &[1, 2, 3, 4],
+            expect: Some(&[0; 4]),
+            ..variant(shared, "p0")
+        },
+    );
+    let b = patch(
+        "b",
+        Sig {
+            data: &[9],
+            ..variant(shared, "p1")
+        },
+    );
+    let scan = |_: &Scope, _: usize| hits(&[("p0", 0x10), ("p1", 0x12)]);
+
+    let applied_bytes = sig_bytes(&[(0x10, &[1, 2, 3, 4])]);
+    let (result, _) = run_on(&[a, b], &sig_slices(), &applied_bytes, false, scan);
+    let resolved = ok(result);
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("a", Arch::Arm64, Status::AlreadyApplied),
+            entry("b", Arch::Arm64, applied(1)),
+        ]
+    );
+    assert_eq!(writes(&resolved), vec![(0x12, &[9][..])]);
+
+    let fresh_bytes = sig_bytes(&[]);
+    let (result, _) = run_on(&[a, b], &sig_slices(), &fresh_bytes, false, scan);
+    assert_eq!(errors(result), vec![overlap("b", "a", 0x12)]);
+}
+
+#[test]
+fn already_applied_in_one_slice_applies_in_the_other() {
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let second = slices[1].range.start;
+    let (bytes, slices) = {
+        let mut bytes = bytes;
+        bytes[second + 0x3010..second + 0x3012].copy_from_slice(&[1, 2]);
+        (bytes, slices)
+    };
+    let p = patch("p", expecting(at(BYTRA + 0x10, &[1, 2]), &[0, 0]));
+    let resolved = ok(only_address(&[p], &bytes, &slices));
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("p", Arch::Arm64, applied(1)),
+            entry("p", Arch::X86_64, Status::AlreadyApplied),
+        ]
+    );
+    assert_eq!(writes(&resolved), vec![(0x4000 + 0x3010, &[1, 2][..])]);
+}
+
+#[test]
+fn mismatch_in_one_slice_fails_the_patch_and_names_only_that_slice() {
+    let (bytes, slices) = mapped_fat(&[], &[(0x3010, &[5, 5])]);
+    let p = patch("p", expecting(at(BYTRA + 0x10, &[1, 2]), &[0, 0]));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![error(
+            "p",
+            Some(Arch::X86_64),
+            mismatch(0x8000 + 0x3010, &[0, 0], &[5, 5])
+        )]
+    );
+}
+
+#[test]
+fn address_errors_come_per_patch_before_the_overlaps() {
+    let (bytes, slices) = mapped_thin(&[(0x3010, &[5, 5])]);
+    let patches = [
+        patch("a", expecting(at(BYTRA + 0x10, &[1, 2]), &[0, 0])),
+        patch("b", at(BASE + 0x4000, &[1])),
+        patch("c", at(BYTRA + 0x80, &[1, 1, 1, 1])),
+        patch("d", at(BYTRA + 0x82, &[2, 2])),
+    ];
+    assert_eq!(
+        errors(only_address(&patches, &bytes, &slices)),
+        vec![
+            arm64_error("a", mismatch(0x3010, &[0, 0], &[5, 5])),
+            arm64_error(
+                "b",
+                PatchErrorKind::Unmapped {
+                    address: BASE + 0x4000
+                }
+            ),
+            overlap("d", "c", 0x3082),
+        ]
+    );
+}
+
+#[test]
+fn only_signature_scopes_are_scanned() {
+    let (bytes, slices) = mapped_thin(&[]);
+    let scope = any();
+    let patches = [
+        patch("addr", at(BYTRA + 0x10, &[1])),
+        patch("sig", variant(scope, "p0")),
+    ];
+    let (result, calls) = run_on(&patches, &slices, &bytes, false, |_, _| {
+        hits(&[("p0", 0x20)])
+    });
+    let resolved = ok(result);
+    assert_eq!(calls, vec![(ptr::from_ref(scope), vec![0])]);
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("addr", Arch::Arm64, applied(1)),
+            entry("sig", Arch::Arm64, applied(1)),
+        ]
+    );
+    assert_eq!(
+        writes(&resolved),
+        vec![(0x20, &[0x90][..]), (0x3010, &[1][..])]
+    );
+}
+
+#[test]
+fn address_patch_selecting_no_slice_is_not_applicable() {
+    let (bytes, slices) = mapped_thin(&[]);
+    let p = patch("p", selecting(at(BYTRA, &[1]), Select::Exact(Arch::Arm64e)));
+    assert_eq!(
+        errors(only_address(&[p], &bytes, &slices)),
+        vec![error("p", None, PatchErrorKind::NotApplicable)]
+    );
 }

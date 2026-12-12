@@ -2,7 +2,7 @@ use std::error::Error as _;
 use std::io;
 use std::path::PathBuf;
 
-use super::{Error, PatchError, PatchErrorKind, expected_count, signed_hex};
+use super::{Error, PatchError, PatchErrorKind, byte_text, expected_count, signed_hex};
 use crate::api::Matches;
 use crate::macho::Arch;
 
@@ -79,6 +79,32 @@ fn every_kind_renders_its_text() {
             },
             "overlaps `other_patch` at 0x1012",
         ),
+        (
+            PatchErrorKind::Unmapped {
+                address: 0x1_0010_0000,
+            },
+            "address 0x100100000 is not in a segment's file bytes",
+        ),
+        (
+            PatchErrorKind::Unmapped { address: 0 },
+            "address 0x0 is not in a segment's file bytes",
+        ),
+        (
+            PatchErrorKind::ExpectMismatch {
+                offset: 0x8000,
+                expected: &[0x3f, 0, 0, 0],
+                found: vec![0x40, 0, 0, 0],
+            },
+            "expected `3f 00 00 00` at 0x8000, found `40 00 00 00`",
+        ),
+        (
+            PatchErrorKind::ExpectMismatch {
+                offset: 0x10,
+                expected: &[0xab],
+                found: vec![0xcd],
+            },
+            "expected `ab` at 0x10, found `cd`",
+        ),
     ];
     for (kind, text) in cases {
         assert_eq!(kind.to_string(), text, "{kind:?}");
@@ -150,4 +176,60 @@ fn signed_hex_prefixes_the_sign_before_0x() {
     for (value, text) in cases {
         assert_eq!(signed_hex(value), text, "{value}");
     }
+}
+
+#[test]
+fn byte_text_is_lower_case_hex_pairs_joined_by_one_space() {
+    let cases: [(&[u8], &str); 5] = [
+        (&[], ""),
+        (&[0x00], "00"),
+        (&[0xab], "ab"),
+        (&[0x3f, 0x00, 0xFF, 0x0a], "3f 00 ff 0a"),
+        (&[0x12, 0x34, 0x56], "12 34 56"),
+    ];
+    for (bytes, text) in cases {
+        assert_eq!(byte_text(bytes), text, "{bytes:02x?}");
+    }
+}
+
+#[test]
+fn byte_text_cuts_after_sixteen_bytes_with_an_ellipsis() {
+    let bytes: Vec<u8> = (0..32).collect();
+    let sixteen = (0..16)
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(byte_text(&bytes[..15]), sixteen[..sixteen.len() - 3]);
+    assert_eq!(byte_text(&bytes[..16]), sixteen);
+    assert_eq!(byte_text(&bytes[..17]), format!("{sixteen} …"));
+    assert_eq!(byte_text(&bytes), format!("{sixteen} …"));
+}
+
+#[test]
+fn a_long_mismatch_keeps_its_fields_whole_and_cuts_only_the_text() {
+    let found: Vec<u8> = (0..20).collect();
+    let kind = PatchErrorKind::ExpectMismatch {
+        offset: 0x20,
+        expected: &[0xaa; 18],
+        found: found.clone(),
+    };
+    let text = kind.to_string();
+    assert!(
+        text.starts_with(&format!(
+            "expected `{} …` at 0x20, found `00 01 02",
+            ["aa"; 16].join(" ")
+        )),
+        "{text}"
+    );
+    assert!(text.ends_with("0e 0f …`"), "{text}");
+    let PatchErrorKind::ExpectMismatch {
+        expected,
+        found: kept,
+        ..
+    } = kind
+    else {
+        unreachable!()
+    };
+    assert_eq!(expected.len(), 18);
+    assert_eq!(kept, found);
 }

@@ -710,3 +710,188 @@ fn non_segment_load_commands_are_skipped() {
     assert_eq!(slice.section("__TEXT", "__text"), Some(0x1000..0x1100));
     assert_eq!(slice.segment("__DATA"), Some(0x2000..0x3000));
 }
+
+const VM_TEXT: u64 = 0x1_0000_0000;
+// Far from the file offset of `__BYTRA` (0x3000), like a segment placed with `-segaddr`.
+const VM_BYTRA: u64 = 0x1_0010_0000;
+
+/// `__PAGEZERO` without file bytes; `__TEXT` file 0..0x2000 at `VM_TEXT`; `__DATA` file 0x2000..0x3000 with
+/// a zerofill tail up to `VM_TEXT + 0x5000`; `__BYTRA` file 0x3000..0x4000 at `VM_BYTRA`.
+fn mapped_image(cpu_type: u32, cpu_subtype: u32) -> Thin64 {
+    Thin64::new(cpu_type, cpu_subtype, IMAGE_LEN)
+        .segment_vm("__PAGEZERO", (0, VM_TEXT), (0, 0), vec![])
+        .segment_vm("__TEXT", (VM_TEXT, 0x2000), (0, 0x2000), vec![])
+        .segment_vm(
+            "__DATA",
+            (VM_TEXT + 0x2000, 0x3000),
+            (0x2000, 0x1000),
+            vec![Section::new("__const", 0x2000, 0x80)],
+        )
+        .segment_vm("__BYTRA", (VM_BYTRA, 0x1000), (0x3000, 0x1000), vec![])
+}
+
+fn mapped_arm64() -> Slice {
+    only_slice(&mapped_image(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL).build())
+}
+
+fn mapping(slice: &Slice, address: u64) -> Option<(usize, Range<usize>)> {
+    slice
+        .map(address)
+        .map(|mapped| (mapped.offset, mapped.segment))
+}
+
+#[test]
+fn map_gives_the_file_offset_and_the_segment_of_an_address() {
+    let slice = mapped_arm64();
+    let cases = [
+        ("first byte of __TEXT", VM_TEXT, 0, 0..0x2000),
+        ("inside __TEXT", VM_TEXT + 0x1234, 0x1234, 0..0x2000),
+        ("last byte of __TEXT", VM_TEXT + 0x1fff, 0x1fff, 0..0x2000),
+        (
+            "first byte of __DATA",
+            VM_TEXT + 0x2000,
+            0x2000,
+            0x2000..0x3000,
+        ),
+        (
+            "last file byte of __DATA",
+            VM_TEXT + 0x2fff,
+            0x2fff,
+            0x2000..0x3000,
+        ),
+        ("first byte of __BYTRA", VM_BYTRA, 0x3000, 0x3000..0x4000),
+        ("inside __BYTRA", VM_BYTRA + 0x10, 0x3010, 0x3000..0x4000),
+        (
+            "last byte of __BYTRA",
+            VM_BYTRA + 0xfff,
+            0x3fff,
+            0x3000..0x4000,
+        ),
+    ];
+    for (what, address, offset, segment) in cases {
+        assert_eq!(mapping(&slice, address), Some((offset, segment)), "{what}");
+    }
+}
+
+#[test]
+fn map_leaves_out_every_address_without_file_bytes() {
+    let slice = mapped_arm64();
+    let cases = [
+        ("address 0", 0),
+        ("inside __PAGEZERO, which has no file bytes", 0x1000),
+        ("last byte of __PAGEZERO", VM_TEXT - 1),
+        ("first byte of the __DATA zerofill tail", VM_TEXT + 0x3000),
+        ("inside the __DATA zerofill tail", VM_TEXT + 0x3abc),
+        ("last byte of the __DATA zerofill tail", VM_TEXT + 0x4fff),
+        ("gap between __DATA and __BYTRA", VM_TEXT + 0x5000),
+        ("last byte before __BYTRA", VM_BYTRA - 1),
+        ("first byte after __BYTRA", VM_BYTRA + 0x1000),
+        ("highest address", u64::MAX),
+    ];
+    for (what, address) in cases {
+        assert_eq!(mapping(&slice, address), None, "{what}");
+    }
+}
+
+#[test]
+fn map_follows_the_file_bytes_when_the_segment_is_smaller_than_its_address_space() {
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment_vm("__DATA", (VM_TEXT, 0x4000), (0x1000, 0x100), vec![])
+        .build();
+    let slice = only_slice(&data);
+    assert_eq!(
+        mapping(&slice, VM_TEXT + 0xff),
+        Some((0x10ff, 0x1000..0x1100))
+    );
+    assert_eq!(mapping(&slice, VM_TEXT + 0x100), None);
+}
+
+#[test]
+fn map_finds_the_segment_whatever_its_position_in_the_load_commands() {
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment_vm("__BYTRA", (VM_BYTRA, 0x1000), (0x3000, 0x1000), vec![])
+        .segment_vm("__TEXT", (VM_TEXT, 0x2000), (0, 0x2000), vec![])
+        .build();
+    let slice = only_slice(&data);
+    assert_eq!(mapping(&slice, VM_TEXT + 0x10), Some((0x10, 0..0x2000)));
+    assert_eq!(
+        mapping(&slice, VM_BYTRA + 0x10),
+        Some((0x3010, 0x3000..0x4000))
+    );
+}
+
+#[test]
+fn map_does_not_depend_on_sections() {
+    let slice = only_slice(&arm64());
+    // `arm64()` maps each segment at `0x1_0000_0000 + fileoff`; `__DATA,__bss` has no file bytes.
+    assert_eq!(
+        mapping(&slice, VM_TEXT + 0x2090),
+        Some((0x2090, 0x2000..0x3000))
+    );
+    assert_eq!(mapping(&slice, VM_TEXT + 0x1000), Some((0x1000, 0..0x2000)));
+}
+
+#[test]
+fn map_of_a_fat_slice_gives_absolute_file_offsets() {
+    let (data, ranges) = Fat::new_32()
+        .slice(
+            CPU_TYPE_X86_64,
+            CPU_SUBTYPE_X86_64_ALL,
+            mapped_image(CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL).build(),
+        )
+        .slice(
+            CPU_TYPE_ARM64,
+            CPU_SUBTYPE_ARM64_ALL,
+            mapped_image(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL).build(),
+        )
+        .build();
+    let slices = parsed(&data);
+    assert_eq!(archs(&slices), [Arch::X86_64, Arch::Arm64]);
+    assert_eq!(ranges.len(), 2);
+    for (slice, range) in slices.iter().zip(&ranges) {
+        let start = range.start;
+        assert_ne!(start, 0);
+        assert_eq!(
+            mapping(slice, VM_BYTRA + 0x10),
+            Some((start + 0x3010, start + 0x3000..start + 0x4000))
+        );
+        assert_eq!(
+            mapping(slice, VM_TEXT),
+            Some((start, start..start + 0x2000))
+        );
+        assert_eq!(mapping(slice, VM_TEXT + 0x3000), None);
+    }
+}
+
+#[test]
+fn map_is_safe_at_the_top_of_the_address_space() {
+    let top = u64::MAX - 0xfff;
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment_vm("__TOP", (top, 0x1000), (0x1000, 0x1000), vec![])
+        .build();
+    let slice = only_slice(&data);
+    assert_eq!(mapping(&slice, top), Some((0x1000, 0x1000..0x2000)));
+    assert_eq!(mapping(&slice, u64::MAX), Some((0x1fff, 0x1000..0x2000)));
+    assert_eq!(mapping(&slice, top - 1), None);
+    assert_eq!(mapping(&slice, 0), None);
+}
+
+#[test]
+fn map_does_not_overflow_on_a_segment_reaching_past_the_address_space() {
+    let start = u64::MAX - 0x10;
+    let data = Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, IMAGE_LEN)
+        .segment_vm("__WRAP", (start, 0x2000), (0x1000, 0x1000), vec![])
+        .build();
+    let slice = only_slice(&data);
+    // Spec gap: a range that wraps is unspecified; the lookups must only not panic.
+    for address in [0, 0x10, start - 1, start, u64::MAX] {
+        let _ = slice.map(address);
+    }
+}
+
+#[test]
+fn map_of_a_slice_without_segments_is_none() {
+    let slice = only_slice(&Thin64::new(CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, 0x100).build());
+    assert_eq!(mapping(&slice, 0), None);
+    assert_eq!(mapping(&slice, VM_TEXT), None);
+}

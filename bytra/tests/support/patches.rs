@@ -1,5 +1,5 @@
 //! Builders for `Patch` values the way generated code makes them: a `Scope` with a compiled yara
-//! rules blob, `Variant`s pointing at it, and `leaf`.
+//! rules blob, `Variant`s pointing at it (or at an address), and `leaf`.
 //!
 //! ```ignore
 //! let p = single(
@@ -11,7 +11,7 @@
 //! ```
 #![allow(dead_code, reason = "each test binary uses a part of the builders")]
 
-use bytra::__private::{Area, Scope, Select, Variant, leaf};
+use bytra::__private::{Area, Locator, Scope, Select, Variant, leaf};
 use bytra::{Matches, Patch};
 
 /// Rule identifier `single` and `Spec::variant` give the one rule of their scope.
@@ -48,12 +48,16 @@ pub fn corrupt_scope(select: Select) -> &'static Scope {
 
 pub fn variant(scope: &'static Scope, rule: &'static str) -> Variant {
     Variant {
-        scope,
-        rule,
-        offset: 0,
+        select: scope.select,
+        locator: Locator::Signature {
+            scope,
+            rule,
+            offset: 0,
+            matches: Matches::All,
+            skip_unmatched: false,
+        },
         data: &[0x90],
-        matches: Matches::All,
-        skip_unmatched: false,
+        expect: None,
     }
 }
 
@@ -75,9 +79,10 @@ pub struct Spec {
     data: &'static [u8],
     matches: Matches,
     skip_unmatched: bool,
+    expect: Option<&'static [u8]>,
 }
 
-/// A variant on every slice, whole slice, offset 0, `Matches::All`.
+/// A variant on every slice, whole slice, offset 0, `Matches::All`, no `expect`.
 pub fn spec(pattern: &'static str, data: &'static [u8]) -> Spec {
     Spec {
         select: Select::Any,
@@ -87,6 +92,7 @@ pub fn spec(pattern: &'static str, data: &'static [u8]) -> Spec {
         data,
         matches: Matches::All,
         skip_unmatched: false,
+        expect: None,
     }
 }
 
@@ -116,19 +122,81 @@ impl Spec {
         self
     }
 
+    /// Bytes that must be at the write for it to go ahead (or to count as already applied).
+    pub fn expect(mut self, expect: &'static [u8]) -> Self {
+        self.expect = Some(expect);
+        self
+    }
+
     /// The variant over a scope of its own.
-    pub fn variant(self) -> Variant {
+    pub fn variant(mut self) -> Variant {
+        let area = std::mem::replace(&mut self.area, Area::Whole);
+        let scope = scope(self.select, area, &[(RULE, self.pattern)]);
+        self.variant_in(scope, RULE)
+    }
+
+    /// The variant over an existing scope and rule; the spec's select, area and pattern are not used.
+    pub fn variant_in(self, scope: &'static Scope, rule: &'static str) -> Variant {
         Variant {
-            offset: self.offset,
+            select: scope.select,
+            locator: Locator::Signature {
+                scope,
+                rule,
+                offset: self.offset,
+                matches: self.matches,
+                skip_unmatched: self.skip_unmatched,
+            },
             data: self.data,
-            matches: self.matches,
-            skip_unmatched: self.skip_unmatched,
-            ..variant(scope(self.select, self.area, &[(RULE, self.pattern)]), RULE)
+            expect: self.expect,
         }
     }
 }
 
 /// A patch of one variant.
 pub fn single(name: &'static str, spec: Spec) -> &'static Patch {
+    patch(name, vec![spec.variant()])
+}
+
+/// A variant that writes at a virtual address instead of a signature.
+pub struct AddressSpec {
+    select: Select,
+    address: u64,
+    data: &'static [u8],
+    expect: Option<&'static [u8]>,
+}
+
+/// A variant on every slice, at `address`, no `expect`.
+pub fn address(address: u64, data: &'static [u8]) -> AddressSpec {
+    AddressSpec {
+        select: Select::Any,
+        address,
+        data,
+        expect: None,
+    }
+}
+
+impl AddressSpec {
+    pub fn select(mut self, select: Select) -> Self {
+        self.select = select;
+        self
+    }
+
+    pub fn expect(mut self, expect: &'static [u8]) -> Self {
+        self.expect = Some(expect);
+        self
+    }
+
+    pub fn variant(self) -> Variant {
+        Variant {
+            select: self.select,
+            locator: Locator::Address(self.address),
+            data: self.data,
+            expect: self.expect,
+        }
+    }
+}
+
+/// A patch of one address variant.
+pub fn single_address(name: &'static str, spec: AddressSpec) -> &'static Patch {
     patch(name, vec![spec.variant()])
 }
