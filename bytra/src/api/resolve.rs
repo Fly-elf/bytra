@@ -4,7 +4,7 @@ use std::ptr;
 
 use log::debug;
 
-use super::private::{Area, Scope, Select};
+use super::private::{Area, Scope, Select, Variant};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
@@ -40,6 +40,13 @@ struct Pending {
     bytes: &'static [u8],
 }
 
+#[derive(Default)]
+struct Outcome {
+    errors: Vec<PatchError>,
+    entries: Vec<Entry>,
+    pending: Vec<Pending>,
+}
+
 pub(super) fn resolve(
     patches: &[&Patch],
     slices: &[Slice],
@@ -47,9 +54,7 @@ pub(super) fn resolve(
     mut scan: impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Result<Resolved, Vec<PatchError>> {
     let scanned = scan_scopes(patches, slices, &mut scan);
-    let mut errors = Vec::new();
-    let mut entries = Vec::new();
-    let mut pending = Vec::new();
+    let mut outcome = Outcome::default();
 
     for patch in patches {
         let mut applicable = false;
@@ -60,96 +65,118 @@ pub(super) fn resolve(
                 .filter(|variant| selects(variant.scope.select, slice.arch));
             for variant in variants {
                 applicable = true;
-                let fail = |kind| PatchError {
-                    patch: patch.name,
-                    arch: Some(slice.arch),
-                    kind,
-                };
-                let hits = match lookup(&scanned, variant.scope, index) {
-                    Scan::Hits(hits) => hits,
-                    Scan::Missing => {
-                        debug!(
-                            "{} on {}: scope absent from the slice",
-                            patch.name, slice.arch
-                        );
-                        errors.push(fail(PatchErrorKind::ScopeMissing {
-                            scope: area_text(&variant.scope.area),
-                        }));
-                        continue;
-                    }
-                };
-
-                let mut offsets: Vec<usize> = hits
-                    .iter()
-                    .filter(|hit| hit.rule == variant.rule)
-                    .map(|hit| hit.offset)
-                    .collect();
-                let found = offsets.len();
-                debug!(
-                    "{} on {}: {found} hits, expected {:?}",
-                    patch.name, slice.arch, variant.matches
-                );
-                if found == 0 && (skip_unmatched || variant.skip_unmatched) {
-                    debug!("{} on {}: skipped, no match", patch.name, slice.arch);
-                    entries.push(Entry {
-                        patch: patch.name,
-                        arch: slice.arch,
-                        status: Status::Skipped,
-                    });
-                    continue;
-                }
-                let satisfied = found > 0
-                    && match variant.matches {
-                        Matches::Exactly(count) => found == count,
-                        Matches::All | Matches::First => true,
-                    };
-                if !satisfied {
-                    errors.push(fail(PatchErrorKind::MatchCount {
-                        expected: variant.matches,
-                        found,
-                    }));
-                    continue;
-                }
-
-                offsets.sort_unstable();
-                if variant.matches == Matches::First {
-                    offsets.truncate(1);
-                }
-                entries.push(Entry {
-                    patch: patch.name,
-                    arch: slice.arch,
-                    status: Status::Applied {
-                        matches: offsets.len(),
-                    },
-                });
-                for hit in offsets {
-                    let start = i64::try_from(hit)
-                        .unwrap_or(i64::MAX)
-                        .saturating_add(variant.offset);
-                    match placed(start, variant.data.len(), &slice.range) {
-                        Some(range) => pending.push(Pending {
-                            order: pending.len(),
-                            patch: patch.name,
-                            arch: slice.arch,
-                            offset: wide(range.start),
-                            end: wide(range.end),
-                            bytes: variant.data,
-                        }),
-                        None => errors.push(fail(PatchErrorKind::OutOfBounds { offset: start })),
-                    }
-                }
+                let hits = lookup(&scanned, variant.scope, index);
+                resolve_variant(&mut outcome, patch, slice, variant, hits, skip_unmatched);
             }
         }
         if !applicable {
             debug!("{}: not applicable, no slice selected", patch.name);
-            errors.push(PatchError {
+            outcome.errors.push(PatchError {
                 patch: patch.name,
                 arch: None,
                 kind: PatchErrorKind::NotApplicable,
             });
         }
     }
+    finish(outcome)
+}
 
+fn resolve_variant(
+    outcome: &mut Outcome,
+    patch: &Patch,
+    slice: &Slice,
+    variant: &Variant,
+    scan: &Scan,
+    skip_unmatched: bool,
+) {
+    let fail = |kind| PatchError {
+        patch: patch.name,
+        arch: Some(slice.arch),
+        kind,
+    };
+    let hits = match scan {
+        Scan::Hits(hits) => hits,
+        Scan::Missing => {
+            debug!(
+                "{} on {}: scope absent from the slice",
+                patch.name, slice.arch
+            );
+            outcome.errors.push(fail(PatchErrorKind::ScopeMissing {
+                scope: area_text(&variant.scope.area),
+            }));
+            return;
+        }
+    };
+
+    let mut offsets: Vec<usize> = hits
+        .iter()
+        .filter(|hit| hit.rule == variant.rule)
+        .map(|hit| hit.offset)
+        .collect();
+    let found = offsets.len();
+    debug!(
+        "{} on {}: {found} hits, expected {:?}",
+        patch.name, slice.arch, variant.matches
+    );
+    if found == 0 && (skip_unmatched || variant.skip_unmatched) {
+        debug!("{} on {}: skipped, no match", patch.name, slice.arch);
+        outcome.entries.push(Entry {
+            patch: patch.name,
+            arch: slice.arch,
+            status: Status::Skipped,
+        });
+        return;
+    }
+    let satisfied = found > 0
+        && match variant.matches {
+            Matches::Exactly(count) => found == count,
+            Matches::All | Matches::First => true,
+        };
+    if !satisfied {
+        outcome.errors.push(fail(PatchErrorKind::MatchCount {
+            expected: variant.matches,
+            found,
+        }));
+        return;
+    }
+
+    offsets.sort_unstable();
+    if variant.matches == Matches::First {
+        offsets.truncate(1);
+    }
+    outcome.entries.push(Entry {
+        patch: patch.name,
+        arch: slice.arch,
+        status: Status::Applied {
+            matches: offsets.len(),
+        },
+    });
+    for hit in offsets {
+        let start = i64::try_from(hit)
+            .unwrap_or(i64::MAX)
+            .saturating_add(variant.offset);
+        match placed(start, variant.data.len(), &slice.range) {
+            Some(range) => outcome.pending.push(Pending {
+                order: outcome.pending.len(),
+                patch: patch.name,
+                arch: slice.arch,
+                offset: wide(range.start),
+                end: wide(range.end),
+                bytes: variant.data,
+            }),
+            None => outcome
+                .errors
+                .push(fail(PatchErrorKind::OutOfBounds { offset: start })),
+        }
+    }
+}
+
+fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
+    let Outcome {
+        mut errors,
+        entries,
+        mut pending,
+    } = outcome;
     let mut seen = HashSet::new();
     pending.retain(|write| seen.insert((write.offset, write.bytes)));
     pending.sort_by_key(|write| write.offset);
