@@ -441,6 +441,8 @@ mod codegen {
     mod model;
 
     pub(crate) use generate::generate;
+    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
+    pub(crate) use model::Matches;
     pub(crate) use model::{
         Area, Family, Locator, Module, Patch, Place, Scope, Select, Subtype, Variant,
     };

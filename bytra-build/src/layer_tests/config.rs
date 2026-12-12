@@ -1,12 +1,58 @@
 use std::{ops::Range, path::PathBuf};
 
 use crate::config::{
-    Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value, parse,
+    Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
+    parse,
 };
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
 const SIG: &str = r#"signature = "48 89""#;
 const DATA: &str = r#"data = "90""#;
+
+trait SignaturePatch {
+    fn signature(&self) -> Signature;
+    fn area(&self) -> Vec<Place>;
+    fn offset(&self) -> i64;
+    fn matches(&self) -> Matches;
+    fn skip_unmatched(&self) -> bool;
+}
+
+impl SignaturePatch for PatchDef {
+    fn signature(&self) -> Signature {
+        match &self.locator {
+            Locator::Signature { signature, .. } => signature.clone(),
+            other => panic!("expected a signature locator, got {other:?}"),
+        }
+    }
+
+    fn area(&self) -> Vec<Place> {
+        match &self.locator {
+            Locator::Signature { area, .. } => area.clone(),
+            other => panic!("expected a signature locator, got {other:?}"),
+        }
+    }
+
+    fn offset(&self) -> i64 {
+        match &self.locator {
+            Locator::Signature { offset, .. } => *offset,
+            other => panic!("expected a signature locator, got {other:?}"),
+        }
+    }
+
+    fn matches(&self) -> Matches {
+        match &self.locator {
+            Locator::Signature { matches, .. } => *matches,
+            other => panic!("expected a signature locator, got {other:?}"),
+        }
+    }
+
+    fn skip_unmatched(&self) -> bool {
+        match &self.locator {
+            Locator::Signature { skip_unmatched, .. } => *skip_unmatched,
+            other => panic!("expected a signature locator, got {other:?}"),
+        }
+    }
+}
 
 fn doc(lines: &[&str]) -> String {
     format!("[p]\n{}\n", lines.join("\n"))
@@ -102,7 +148,7 @@ fn pattern(signature: &Signature) -> &Spanned<String> {
 }
 
 fn signature_of(literal: &str) -> String {
-    pattern(&one(&with_sig(&format!("signature = {literal}"))).signature)
+    pattern(&one(&with_sig(&format!("signature = {literal}"))).signature())
         .value
         .clone()
 }
@@ -125,15 +171,15 @@ fn parse_reads_a_minimal_patch_with_defaults() {
 
     assert_eq!(patch.name.value, "p");
     assert_key_span(&src, &patch.name.span, "p");
-    assert_eq!(pattern(&patch.signature).value, "{48 89}");
-    assert_value_span(&src, &pattern(&patch.signature).span, r#""48 89""#);
+    assert_eq!(pattern(&patch.signature()).value, "{48 89}");
+    assert_value_span(&src, &pattern(&patch.signature()).span, r#""48 89""#);
     assert_eq!(patch.description, None);
     assert_eq!(patch.arch, None);
-    assert!(patch.area.is_empty());
-    assert_eq!(patch.offset, 0);
+    assert!(patch.area().is_empty());
+    assert_eq!(patch.offset(), 0);
     assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
-    assert_eq!(patch.matches, Matches::All);
-    assert!(!patch.skip_unmatched);
+    assert_eq!(patch.matches(), Matches::All);
+    assert!(!patch.skip_unmatched());
 }
 
 #[test]
@@ -155,17 +201,17 @@ skip_unmatched = true
     assert_eq!(patch.description.as_deref(), Some("does it all"));
     assert_eq!(patch.arch, Some(Arch::Arm64e));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![Place::Section("__TEXT".into(), "__text".into())]
     );
-    assert_eq!(pattern(&patch.signature).value, "{ 1f 20 03 d5 }");
-    assert_eq!(patch.offset, -4);
+    assert_eq!(pattern(&patch.signature()).value, "{ 1f 20 03 d5 }");
+    assert_eq!(patch.offset(), -4);
     assert_eq!(
         patch.content,
         Content::Data(Value::Inline(vec![0xc0, 0x03, 0x5f, 0xd6]))
     );
-    assert_eq!(patch.matches, Matches::Exactly(2));
-    assert!(patch.skip_unmatched);
+    assert_eq!(patch.matches(), Matches::Exactly(2));
+    assert!(patch.skip_unmatched());
 }
 
 #[test]
@@ -275,16 +321,6 @@ fn parse_reads_a_key_after_a_header_as_part_of_that_patch() {
 }
 
 #[test]
-fn parse_reports_keys_of_later_features_as_unknown() {
-    for key in ["address", "expect"] {
-        let src = with(&format!("{key} = \"x\""));
-        let error = single_error(&src);
-        assert_eq!(error.kind, Kind::UnknownKey(key.into()), "{key}");
-        assert_key_span(&src, &error.span, key);
-    }
-}
-
-#[test]
 fn parse_reports_an_arch_variant_sub_table_as_an_unknown_key() {
     let src = format!("{}\n[p.arm64]\ndata = \"91\"\n", doc(&[SIG, DATA]));
     let error = single_error(&src);
@@ -299,9 +335,9 @@ fn parse_reads_a_patch_written_as_an_inline_table() {
 
     assert_eq!(patch.name.value, "p");
     assert_key_span(src, &patch.name.span, "p");
-    assert_eq!(pattern(&patch.signature).value, "{48 89}");
+    assert_eq!(pattern(&patch.signature()).value, "{48 89}");
     assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
-    assert_eq!(patch.offset, 2);
+    assert_eq!(patch.offset(), 2);
 }
 
 #[test]
@@ -401,7 +437,7 @@ fn parse_reports_a_misspelled_key_and_the_missing_one() {
     assert_key_span(&src, &unknown.span, "signatur");
     let missing = errors
         .iter()
-        .find(|e| e.kind == Kind::MissingKey("signature"))
+        .find(|e| e.kind == Kind::MissingLocator)
         .expect("missing key error");
     assert_eq!(missing.span, table_key(&src, "p"));
 }
@@ -410,7 +446,7 @@ fn parse_reports_a_misspelled_key_and_the_missing_one() {
 fn parse_reports_a_missing_signature_at_the_table_key() {
     let src = doc(&[DATA]);
     let error = single_error(&src);
-    assert_eq!(error.kind, Kind::MissingKey("signature"));
+    assert_eq!(error.kind, Kind::MissingLocator);
     assert_eq!(error.span, table_key(&src, "p"));
 }
 
@@ -428,11 +464,7 @@ fn parse_reports_both_missing_keys_of_an_empty_patch() {
     let errors = errs(src);
 
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.kind == Kind::MissingKey("signature"))
-    );
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingLocator));
     assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
     for error in &errors {
         assert_eq!(error.span, table_key(src, "p"));
@@ -575,14 +607,14 @@ fn parse_reports_other_unknown_arch_spellings() {
 #[test]
 fn parse_reads_a_segment_name() {
     let patch = one(&with("segment = \"__TEXT\""));
-    assert_eq!(patch.area, vec![Place::Segment("__TEXT".into())]);
+    assert_eq!(patch.area(), vec![Place::Segment("__TEXT".into())]);
 }
 
 #[test]
 fn parse_reads_an_array_of_segments_in_order() {
     let patch = one(&with("segment = [\"__TEXT\", \"__DATA\", \"__AUTH\"]"));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![
             Place::Segment("__TEXT".into()),
             Place::Segment("__DATA".into()),
@@ -595,7 +627,7 @@ fn parse_reads_an_array_of_segments_in_order() {
 fn parse_reads_a_section_as_segment_comma_section() {
     let patch = one(&with("segment = \"__TEXT,__text\""));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
@@ -604,7 +636,7 @@ fn parse_reads_a_section_as_segment_comma_section() {
 fn parse_reads_an_array_of_sections_in_order() {
     let patch = one(&with("segment = [\"__TEXT,__text\", \"__DATA,__const\"]"));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![
             Place::Section("__TEXT".into(), "__text".into()),
             Place::Section("__DATA".into(), "__const".into()),
@@ -618,7 +650,7 @@ fn parse_reads_a_mixed_list_of_segments_and_sections_in_file_order() {
         "segment = [\"__DATA\", \"__TEXT,__text\", \"__AUTH\", \"__LINKEDIT,__x\"]",
     ));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![
             Place::Segment("__DATA".into()),
             Place::Section("__TEXT".into(), "__text".into()),
@@ -634,7 +666,7 @@ fn parse_accepts_sections_of_one_segment_listed_together() {
         "segment = [\"__TEXT,__text\", \"__TEXT,__const\", \"__TEXT,__cstring\"]",
     ));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![
             Place::Section("__TEXT".into(), "__text".into()),
             Place::Section("__TEXT".into(), "__const".into()),
@@ -647,7 +679,7 @@ fn parse_accepts_sections_of_one_segment_listed_together() {
 fn parse_accepts_a_segment_next_to_sections_of_other_segments() {
     let patch = one(&with("segment = [\"__DATA\", \"__TEXT,__text\"]"));
     assert_eq!(
-        patch.area,
+        patch.area(),
         vec![
             Place::Segment("__DATA".into()),
             Place::Section("__TEXT".into(), "__text".into()),
@@ -658,8 +690,8 @@ fn parse_accepts_a_segment_next_to_sections_of_other_segments() {
 #[test]
 fn parse_reads_a_one_entry_array_like_the_bare_string() {
     for entry in ["__TEXT", "__TEXT,__text"] {
-        let bare = one(&with(&format!("segment = \"{entry}\""))).area;
-        let array = one(&with(&format!("segment = [\"{entry}\"]"))).area;
+        let bare = one(&with(&format!("segment = \"{entry}\""))).area();
+        let array = one(&with(&format!("segment = [\"{entry}\"]"))).area();
         assert_eq!(bare, array, "{entry}");
     }
 }
@@ -879,11 +911,11 @@ fn parse_does_not_mix_entries_of_different_patches() {
 [b]\nsignature = \"03\"\ndata = \"04\"\nsegment = \"__TEXT,__text\"\n";
     let config = ok(src);
     assert_eq!(
-        config.patches[0].area,
+        config.patches[0].area(),
         vec![Place::Segment("__TEXT".into())]
     );
     assert_eq!(
-        config.patches[1].area,
+        config.patches[1].area(),
         vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
@@ -934,7 +966,7 @@ fn parse_spans_the_signature_value() {
     for literal in cases {
         let src = with_sig(&format!("signature = {literal}"));
         let patch = one(&src);
-        assert_value_span(&src, &pattern(&patch.signature).span, literal);
+        assert_value_span(&src, &pattern(&patch.signature()).span, literal);
     }
 }
 
@@ -957,7 +989,7 @@ fn parse_reads_integer_offsets() {
         ("1_000", 1000),
     ] {
         let patch = one(&with(&format!("offset = {literal}")));
-        assert_eq!(patch.offset, expected, "offset = {literal}");
+        assert_eq!(patch.offset(), expected, "offset = {literal}");
     }
 }
 
@@ -974,7 +1006,7 @@ fn parse_reads_numeric_string_offsets() {
     ];
     for (value, expected) in cases {
         let patch = one(&with(&format!("offset = \"{value}\"")));
-        assert_eq!(patch.offset, expected, "offset = {value:?}");
+        assert_eq!(patch.offset(), expected, "offset = {value:?}");
     }
 }
 
@@ -1058,7 +1090,7 @@ fn parse_reads_matches_keywords_and_counts() {
     ];
     for (literal, expected) in cases {
         let patch = one(&with(&format!("matches = {literal}")));
-        assert_eq!(patch.matches, expected, "matches = {literal}");
+        assert_eq!(patch.matches(), expected, "matches = {literal}");
     }
 }
 
@@ -1084,8 +1116,8 @@ fn parse_reports_other_matches_values_as_wrong_type() {
 
 #[test]
 fn parse_reads_skip_unmatched_flags() {
-    assert!(one(&with("skip_unmatched = true")).skip_unmatched);
-    assert!(!one(&with("skip_unmatched = false")).skip_unmatched);
+    assert!(one(&with("skip_unmatched = true")).skip_unmatched());
+    assert!(!one(&with("skip_unmatched = false")).skip_unmatched());
 }
 
 #[test]
@@ -1167,11 +1199,7 @@ fn parse_reports_an_empty_data_next_to_a_missing_signature() {
     let errors = errs(&doc(&["data = \"\""]));
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().any(|e| e.kind == Kind::Empty("data")));
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.kind == Kind::MissingKey("signature"))
-    );
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingLocator));
 }
 
 #[test]
@@ -1275,7 +1303,7 @@ fn parse_reads_offsets_at_the_i64_limits() {
     ];
     for (literal, expected) in cases {
         let patch = one(&with(&format!("offset = {literal}")));
-        assert_eq!(patch.offset, expected, "offset = {literal}");
+        assert_eq!(patch.offset(), expected, "offset = {literal}");
     }
 }
 
@@ -1405,9 +1433,9 @@ skip_unmatched = true
     let patch = one(src);
 
     assert_eq!(patch.arch, Some(Arch::X86_64));
-    assert_eq!(patch.offset, 4);
-    assert_eq!(patch.matches, Matches::First);
-    assert!(patch.skip_unmatched);
+    assert_eq!(patch.offset(), 4);
+    assert_eq!(patch.matches(), Matches::First);
+    assert!(patch.skip_unmatched());
     assert_eq!(
         patch.content,
         Content::Asm(Value::Inline(Spanned {
@@ -1541,7 +1569,7 @@ fn parse_reports_a_missing_signature_next_to_asm() {
     let src = doc(&[ARCH, "asm = \"nop\""]);
     let error = single_error(&src);
 
-    assert_eq!(error.kind, Kind::MissingKey("signature"));
+    assert_eq!(error.kind, Kind::MissingLocator);
     assert_eq!(error.span, table_key(&src, "p"));
 }
 
@@ -1685,7 +1713,7 @@ fn hex_digits(pattern: &str) -> String {
 }
 
 fn signature_value(literal: &str) -> Signature {
-    one(&with_sig(&format!("signature = {literal}"))).signature
+    one(&with_sig(&format!("signature = {literal}"))).signature()
 }
 
 fn data_value(literal: &str) -> Value<Vec<u8>> {
@@ -1962,7 +1990,7 @@ fn parse_reads_a_setting_key_after_a_header_as_an_unknown_patch_key() {
 #[test]
 fn parse_reads_a_string_signature_file_reference() {
     let src = with_sig("signature = \"@rules/check.yar\"");
-    let (path, rule) = signature_file(one(&src).signature);
+    let (path, rule) = signature_file(one(&src).signature());
 
     assert_eq!(path.value, path_of("rules/check.yar"));
     assert_eq!(rule, None);
@@ -1972,7 +2000,7 @@ fn parse_reads_a_string_signature_file_reference() {
 #[test]
 fn parse_splits_a_signature_file_reference_at_the_rule_name() {
     let src = with_sig("signature = \"@rules/check.yar::licence\"");
-    let (path, rule) = signature_file(one(&src).signature);
+    let (path, rule) = signature_file(one(&src).signature());
 
     assert_eq!(path.value, path_of("rules/check.yar"));
     assert_eq!(rule.as_deref(), Some("licence"));
@@ -1998,7 +2026,7 @@ fn parse_keeps_a_single_colon_in_a_signature_file_path() {
 #[test]
 fn parse_reads_a_signature_file_table() {
     let src = with_sig("signature = { file = \"check.yar\" }");
-    let (path, rule) = signature_file(one(&src).signature);
+    let (path, rule) = signature_file(one(&src).signature());
 
     assert_eq!(path.value, path_of("check.yar"));
     assert_eq!(rule, None);
@@ -2059,7 +2087,7 @@ fn parse_reports_an_empty_rule_name_in_a_signature_file() {
 fn parse_reads_a_signature_rule_table() {
     let rule = "rule r { strings: $a = { 48 89 } condition: $a }";
     let src = with_sig(&format!("signature = {{ rule = '{rule}' }}"));
-    let Signature::Rule(found) = one(&src).signature else {
+    let Signature::Rule(found) = one(&src).signature() else {
         panic!("expected a rule");
     };
 
@@ -2086,7 +2114,7 @@ fn parse_spans_a_signature_rule_with_its_delimiters() {
     ];
     for (literal, expected) in cases {
         let src = with_sig(&format!("signature = {{ rule = {literal} }}"));
-        let Signature::Rule(found) = one(&src).signature else {
+        let Signature::Rule(found) = one(&src).signature() else {
             panic!("expected a rule for {literal:?}");
         };
         assert_eq!(found.value, expected, "{literal:?}");
@@ -2108,10 +2136,10 @@ fn parse_builds_a_hex_pattern_from_a_hex_table() {
     let src = with_sig("signature = { hex = \"48 89 e5\" }");
     let patch = one(&src);
 
-    assert_eq!(pattern(&patch.signature).value, "{48 89 e5}");
+    assert_eq!(pattern(&patch.signature()).value, "{48 89 e5}");
     assert_exact_value_span(
         &src,
-        &pattern(&patch.signature).span,
+        &pattern(&patch.signature()).span,
         "{ hex = \"48 89 e5\" }",
     );
 }
@@ -2160,8 +2188,12 @@ fn parse_builds_a_regex_pattern_from_a_regex_table() {
     let src = with_sig("signature = { regex = 'ab+c' }");
     let patch = one(&src);
 
-    assert_eq!(pattern(&patch.signature).value, "/ab+c/");
-    assert_exact_value_span(&src, &pattern(&patch.signature).span, "{ regex = 'ab+c' }");
+    assert_eq!(pattern(&patch.signature()).value, "/ab+c/");
+    assert_exact_value_span(
+        &src,
+        &pattern(&patch.signature()).span,
+        "{ regex = 'ab+c' }",
+    );
 }
 
 #[test]
@@ -2243,7 +2275,7 @@ fn parse_spans_a_table_signature_pattern_as_the_whole_value() {
     ] {
         let src = with_sig(&format!("signature = {literal}"));
         let patch = one(&src);
-        assert_exact_value_span(&src, &pattern(&patch.signature).span, literal);
+        assert_exact_value_span(&src, &pattern(&patch.signature()).span, literal);
     }
 }
 
@@ -2640,7 +2672,7 @@ fn parse_reads_a_data_table_in_an_inline_patch() {
     let src = "p = { signature = { text = \"ab\" }, data = { u32 = 1 } }\n";
     let patch = one(src);
 
-    assert_eq!(pattern(&patch.signature).value, "{ 61 62 }");
+    assert_eq!(pattern(&patch.signature()).value, "{ 61 62 }");
     assert_eq!(
         patch.content,
         Content::Data(Value::Inline(vec![1, 0, 0, 0]))
@@ -2766,15 +2798,15 @@ data = { u64 = 7 }
     assert_eq!(config.patches.len(), 3);
     assert!(config.settings.rules.is_some() && config.settings.data.is_some());
     assert!(matches!(
-        config.patches[0].signature,
+        config.patches[0].signature(),
         Signature::File { .. }
     ));
-    assert_eq!(pattern(&config.patches[1].signature).value, "/x\\/y/");
+    assert_eq!(pattern(&config.patches[1].signature()).value, "/x\\/y/");
     assert!(matches!(
         config.patches[1].content,
         Content::Asm(Value::File(_))
     ));
-    assert!(matches!(config.patches[2].signature, Signature::Rule(_)));
+    assert!(matches!(config.patches[2].signature(), Signature::Rule(_)));
     assert_eq!(
         config.patches[2].content,
         Content::Data(Value::Inline(vec![7, 0, 0, 0, 0, 0, 0, 0]))
@@ -2913,4 +2945,701 @@ fn parse_reports_a_non_string_setting_at_its_value() {
         assert!(matches!(error.kind, Kind::WrongType { .. }), "{line}");
         assert_exact_value_span(&src, &error.span, literal);
     }
+}
+
+fn address_doc(address: &str, extra: &[&str]) -> String {
+    let address = format!("address = {address}");
+    let mut lines = vec![ARCH, DATA, address.as_str()];
+    lines.extend(extra);
+    doc(&lines)
+}
+
+fn address_of(literal: &str) -> u64 {
+    match one(&address_doc(literal, &[])).locator {
+        Locator::Address(address) => address.value,
+        other => panic!("expected an address locator, got {other:?}"),
+    }
+}
+
+fn address_error(literal: &str) -> (String, ConfigError) {
+    let src = address_doc(literal, &[]);
+    let error = single_error(&src);
+    (src, error)
+}
+
+fn expect_of(literal: &str) -> Spanned<Value<Vec<u8>>> {
+    one(&with(&format!("expect = {literal}")))
+        .expect
+        .expect("an expect value")
+}
+
+fn expect_error(literal: &str) -> (String, ConfigError) {
+    let src = with(&format!("expect = {literal}"));
+    let error = single_error(&src);
+    (src, error)
+}
+
+fn assert_starts_at_key(src: &str, span: &Range<usize>, key: &str, whole: &str) {
+    assert_eq!(span.start, range_of(src, key).start, "span {span:?}");
+    assert_within(src, span, whole);
+}
+
+#[test]
+fn parse_reads_an_address_patch() {
+    let src = address_doc("4096", &[]);
+    let patch = one(&src);
+
+    assert_eq!(patch.name.value, "p");
+    assert_eq!(patch.arch, Some(Arch::Arm64));
+    assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
+    assert_eq!(patch.expect, None);
+    let Locator::Address(address) = patch.locator else {
+        panic!("expected an address locator");
+    };
+    assert_eq!(address.value, 4096);
+    assert_value_span(&src, &address.span, "4096");
+}
+
+#[test]
+fn parse_reads_address_integers_and_strings() {
+    let cases = [
+        ("0", 0),
+        ("1", 1),
+        ("4096", 4096),
+        ("0x1000", 0x1000),
+        ("0x1_0010_0000", 0x1_0010_0000),
+        ("1_000", 1000),
+        ("9223372036854775807", i64::MAX as u64),
+        ("\"0x0\"", 0),
+        ("\"0x1000\"", 0x1000),
+        ("\"0x100100000\"", 0x1_0010_0000),
+        ("\"0x1_0010_0000\"", 0x1_0010_0000),
+        ("\"0xDEAD_BEEF\"", 0xdead_beef),
+        ("\"0x8000000000000000\"", 1 << 63),
+        ("\"0xffff_ffff_ffff_ffff\"", u64::MAX),
+    ];
+    for (literal, expected) in cases {
+        assert_eq!(address_of(literal), expected, "address = {literal}");
+    }
+}
+
+#[test]
+fn parse_spans_the_address_value() {
+    for literal in ["4096", "0x1000", "\"0x100100000\""] {
+        let src = address_doc(literal, &[]);
+        let Locator::Address(address) = one(&src).locator else {
+            panic!("expected an address locator");
+        };
+        assert_value_span(&src, &address.span, literal);
+    }
+}
+
+#[test]
+fn parse_reports_a_bad_address_at_its_value() {
+    let cases = [
+        "-1",
+        "1.5",
+        "true",
+        "[1]",
+        "{ u64 = 1 }",
+        "\"\"",
+        "\"12\"",
+        "\"0x\"",
+        "\"0xg\"",
+        "\"0x_12\"",
+        "\"0x12_\"",
+        "\"-0x1\"",
+        "\"0X10\"",
+        "\"18446744073709551615\"",
+        "\"0x1_0000_0000_0000_0000\"",
+    ];
+    for literal in cases {
+        let (src, error) = address_error(literal);
+        assert_eq!(
+            error.kind,
+            Kind::Uint {
+                kind: "address",
+                max: u64::MAX
+            },
+            "address = {literal}"
+        );
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_accepts_an_address_patch_with_asm_content() {
+    let src = doc(&[ARCH, "address = 4096", "asm = \"nop\""]);
+    let patch = one(&src);
+
+    assert!(matches!(patch.content, Content::Asm(Value::Inline(_))));
+    assert!(matches!(patch.locator, Locator::Address(_)));
+}
+
+#[test]
+fn parse_accepts_an_address_patch_with_a_description() {
+    let patch = one(&address_doc("4096", &["description = \"fixed spot\""]));
+
+    assert_eq!(patch.description.as_deref(), Some("fixed spot"));
+}
+
+#[test]
+fn parse_accepts_every_arch_with_an_address() {
+    for arch in ["arm64", "arm64e", "x86_64", "x86_64h"] {
+        let src = doc(&[&format!("arch = \"{arch}\""), "address = 1", DATA]);
+        assert!(
+            matches!(one(&src).locator, Locator::Address(_)),
+            "arch = {arch}"
+        );
+    }
+}
+
+#[test]
+fn parse_reads_an_address_patch_written_as_an_inline_table() {
+    let src = "p = { arch = \"arm64\", address = \"0x1000\", data = \"90\", expect = \"00\" }\n";
+    let patch = one(src);
+
+    let Locator::Address(address) = patch.locator else {
+        panic!("expected an address locator");
+    };
+    assert_eq!(address.value, 0x1000);
+    assert_eq!(
+        patch.expect.map(|e| e.value),
+        Some(Value::Inline(vec![0x00]))
+    );
+}
+
+#[test]
+fn parse_keeps_signature_and_address_patches_of_one_file_apart() {
+    let src = "\
+[a]\nsignature = \"48\"\ndata = \"90\"\n
+[b]\narch = \"x86_64\"\naddress = 16\ndata = \"90\"\n";
+    let config = ok(src);
+
+    assert!(matches!(
+        config.patches[0].locator,
+        Locator::Signature { .. }
+    ));
+    assert!(matches!(config.patches[1].locator, Locator::Address(_)));
+}
+
+#[test]
+fn parse_reports_signature_before_address_as_a_conflict_at_the_address_key() {
+    let src = doc(&[ARCH, DATA, SIG, "address = 4096"]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::LocatorConflict);
+    assert_starts_at_key(&src, &error.span, "address", "address = 4096");
+}
+
+#[test]
+fn parse_reports_address_before_signature_as_a_conflict_at_the_signature_key() {
+    let src = doc(&[ARCH, DATA, "address = 4096", SIG]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::LocatorConflict);
+    assert_starts_at_key(&src, &error.span, "signature", SIG);
+}
+
+#[test]
+fn parse_reports_a_locator_conflict_inside_an_inline_table() {
+    let src = "p = { arch = \"arm64\", signature = \"48\", address = 1, data = \"90\" }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::LocatorConflict);
+    assert_eq!(error.span.start, range_of(src, "address").start);
+}
+
+#[test]
+fn parse_reports_a_locator_conflict_without_arch_only_once() {
+    let src = doc(&[SIG, "address = 1", DATA]);
+    let errors = errs(&src);
+
+    assert!(errors.iter().any(|e| e.kind == Kind::LocatorConflict));
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.kind == Kind::LocatorConflict)
+            .count(),
+        1,
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn parse_reports_an_address_without_arch_at_the_address_key() {
+    let src = doc(&["address = 4096", DATA]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::AddressNeedsArch);
+    assert_starts_at_key(&src, &error.span, "address", "address = 4096");
+}
+
+#[test]
+fn parse_reports_an_address_without_arch_in_an_inline_table() {
+    let src = "p = { address = 1, data = \"90\" }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::AddressNeedsArch);
+    assert_eq!(error.span.start, range_of(src, "address").start);
+}
+
+#[test]
+fn parse_reports_an_address_with_asm_and_no_arch_as_both_errors() {
+    let src = doc(&["address = 4096", "asm = \"nop\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::AddressNeedsArch));
+    assert!(errors.iter().any(|e| e.kind == Kind::AsmNeedsArch));
+}
+
+#[test]
+fn parse_reports_each_key_an_address_excludes_at_that_key() {
+    let cases = [
+        ("offset", "offset = 4"),
+        ("segment", "segment = \"__TEXT\""),
+        ("matches", "matches = \"first\""),
+        ("skip_unmatched", "skip_unmatched = true"),
+    ];
+    for (key, line) in cases {
+        let src = address_doc("4096", &[line]);
+        let error = single_error(&src);
+
+        assert_eq!(error.kind, Kind::AddressExcludes(key), "{line}");
+        assert_starts_at_key(&src, &error.span, key, line);
+    }
+}
+
+#[test]
+fn parse_reports_an_excluded_key_even_with_its_default_value() {
+    let cases = [
+        ("offset", "offset = 0"),
+        ("matches", "matches = \"all\""),
+        ("skip_unmatched", "skip_unmatched = false"),
+    ];
+    for (key, line) in cases {
+        let src = address_doc("4096", &[line]);
+        let errors = errs(&src);
+
+        assert!(
+            errors.iter().any(|e| e.kind == Kind::AddressExcludes(key)),
+            "{line}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_reports_every_excluded_key_of_an_address_patch() {
+    let src = address_doc(
+        "4096",
+        &[
+            "offset = 4",
+            "segment = \"__TEXT\"",
+            "matches = 2",
+            "skip_unmatched = true",
+        ],
+    );
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    for key in ["offset", "segment", "matches", "skip_unmatched"] {
+        let error = errors
+            .iter()
+            .find(|e| e.kind == Kind::AddressExcludes(key))
+            .unwrap_or_else(|| panic!("no error for {key}: {errors:?}"));
+        assert_eq!(error.span.start, range_of(&src, key).start, "{key}");
+    }
+}
+
+#[test]
+fn parse_reports_an_excluded_key_in_an_inline_address_patch() {
+    let src = "p = { arch = \"arm64\", address = 1, data = \"90\", offset = 4 }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::AddressExcludes("offset"));
+    assert_eq!(error.span.start, range_of(src, "offset").start);
+}
+
+#[test]
+fn parse_collects_the_arch_and_the_exclusion_errors_of_an_address_patch() {
+    let src = doc(&["address = 1", DATA, "offset = 2"]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::AddressNeedsArch));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == Kind::AddressExcludes("offset"))
+    );
+}
+
+#[test]
+fn parse_reports_a_missing_locator_for_a_patch_with_neither_key() {
+    let src = doc(&[ARCH, DATA]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingLocator);
+    assert_eq!(error.span, table_key(&src, "p"));
+}
+
+#[test]
+fn parse_reports_a_missing_locator_in_an_inline_table() {
+    let src = "p = { data = \"90\" }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::MissingLocator);
+    assert_key_span(src, &error.span, "p");
+}
+
+#[test]
+fn parse_reports_a_missing_locator_next_to_an_expect() {
+    let src = doc(&[DATA, "expect = \"00\""]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingLocator);
+    assert_eq!(error.span, table_key(&src, "p"));
+}
+
+#[test]
+fn parse_reports_a_missing_locator_and_missing_content_together() {
+    let src = doc(&[ARCH]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingLocator));
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
+}
+
+#[test]
+fn parse_reports_missing_content_of_an_address_patch() {
+    let src = doc(&[ARCH, "address = 1"]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingContent);
+    assert_eq!(error.span, table_key(&src, "p"));
+}
+
+#[test]
+fn parse_does_not_let_an_address_patch_hide_the_errors_of_the_next_one() {
+    let src = "\
+[good]\narch = \"arm64\"\naddress = 1\ndata = \"90\"\n
+[bad]\naddress = 2\ndata = \"90\"\n";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].kind, Kind::AddressNeedsArch);
+}
+
+#[test]
+fn parse_words_the_address_errors_after_the_keys() {
+    let messages = [
+        (
+            Kind::LocatorConflict,
+            "`signature` and `address` exclude each other",
+        ),
+        (Kind::MissingLocator, "missing `signature` or `address`"),
+        (Kind::AddressNeedsArch, "`address` needs `arch`"),
+        (
+            Kind::AddressExcludes("offset"),
+            "`address` excludes `offset`",
+        ),
+    ];
+    for (kind, message) in messages {
+        assert_eq!(kind.to_string(), message);
+    }
+}
+
+#[test]
+fn parse_leaves_a_signature_patch_without_expect_alone() {
+    let patch = one(&doc(&[SIG, DATA]));
+
+    assert_eq!(patch.expect, None);
+}
+
+#[test]
+fn parse_reads_an_expect_hex_string() {
+    let src = with("expect = \"3f 00 00 00\"");
+    let expect = one(&src).expect.expect("an expect value");
+
+    assert_eq!(expect.value, Value::Inline(vec![0x3f, 0, 0, 0]));
+    assert_value_span(&src, &expect.span, "\"3f 00 00 00\"");
+}
+
+#[test]
+fn parse_reads_expect_in_every_data_form() {
+    let cases: [(&str, Value<Vec<u8>>); 8] = [
+        ("\"de ad\"", Value::Inline(vec![0xde, 0xad])),
+        ("\"DEAD\"", Value::Inline(vec![0xde, 0xad])),
+        ("{ hex = \"de ad\" }", Value::Inline(vec![0xde, 0xad])),
+        ("{ text = \"hi\" }", Value::Inline(vec![0x68, 0x69])),
+        ("{ u32 = 63 }", Value::Inline(vec![63, 0, 0, 0])),
+        (
+            "{ u32 = \"0x1234_5678\" }",
+            Value::Inline(vec![0x78, 0x56, 0x34, 0x12]),
+        ),
+        ("{ u64 = 1 }", Value::Inline(vec![1, 0, 0, 0, 0, 0, 0, 0])),
+        (
+            "{ u64 = \"0xffff_ffff_ffff_ffff\" }",
+            Value::Inline(vec![0xff; 8]),
+        ),
+    ];
+    for (literal, expected) in cases {
+        assert_eq!(expect_of(literal).value, expected, "expect = {literal}");
+    }
+}
+
+#[test]
+fn parse_reads_an_expect_file_in_both_forms() {
+    for literal in ["\"@old.bin\"", "{ file = \"old.bin\" }"] {
+        let Value::File(path) = expect_of(literal).value else {
+            panic!("expected a file for {literal}");
+        };
+        assert_eq!(path.value, path_of("old.bin"), "expect = {literal}");
+    }
+}
+
+#[test]
+fn parse_spans_an_expect_table_as_the_whole_value() {
+    for literal in [
+        "{ hex = \"de ad\" }",
+        "{ u32 = 1 }",
+        "{ file = \"old.bin\" }",
+    ] {
+        let src = with(&format!("expect = {literal}"));
+        let expect = one(&src).expect.expect("an expect value");
+        assert_exact_value_span(&src, &expect.span, literal);
+    }
+}
+
+#[test]
+fn parse_accepts_an_expect_of_any_length_against_the_data() {
+    for expect in ["\"00\"", "\"00 00 00 00\"", "\"90\""] {
+        let patch = one(&with(&format!("expect = {expect}")));
+        assert!(patch.expect.is_some(), "expect = {expect}");
+    }
+}
+
+#[test]
+fn parse_reads_expect_next_to_asm_content() {
+    let src = doc(&[SIG, ARCH, "asm = \"nop\"", "expect = \"1f 20 03 d5\""]);
+    let patch = one(&src);
+
+    assert!(matches!(patch.content, Content::Asm(_)));
+    assert_eq!(
+        patch.expect.map(|e| e.value),
+        Some(Value::Inline(vec![0x1f, 0x20, 0x03, 0xd5]))
+    );
+}
+
+#[test]
+fn parse_reads_expect_on_an_address_patch() {
+    let src = address_doc("4096", &["expect = \"00\""]);
+    let patch = one(&src);
+
+    assert!(matches!(patch.locator, Locator::Address(_)));
+    assert_eq!(
+        patch.expect.map(|e| e.value),
+        Some(Value::Inline(vec![0x00]))
+    );
+}
+
+#[test]
+fn parse_does_not_mix_the_expect_of_different_patches() {
+    let src = "\
+[a]\nsignature = \"01\"\ndata = \"02\"\nexpect = \"03\"\n
+[b]\nsignature = \"04\"\ndata = \"05\"\n";
+    let config = ok(src);
+
+    assert_eq!(
+        config.patches[0].expect.as_ref().map(|e| &e.value),
+        Some(&Value::Inline(vec![3]))
+    );
+    assert_eq!(config.patches[1].expect, None);
+}
+
+#[test]
+fn parse_reports_bad_and_empty_hex_in_expect_naming_expect() {
+    for hex in ["9", "abc", "zz", "0x90", "90 9g"] {
+        let (src, error) = expect_error(&format!("\"{hex}\""));
+        assert!(
+            matches!(error.kind, Kind::BadHex { key: "expect", .. }),
+            "expect = {hex:?}: {error:?}"
+        );
+        assert_within(&src, &error.span, &format!("expect = \"{hex}\""));
+    }
+    for hex in ["", " ", "  \t "] {
+        let (src, error) = expect_error(&format!("\"{hex}\""));
+        assert_eq!(error.kind, Kind::Empty("expect"), "expect = {hex:?}");
+        assert_within(&src, &error.span, &format!("expect = \"{hex}\""));
+    }
+}
+
+#[test]
+fn parse_reports_bad_and_empty_hex_tables_in_expect() {
+    for hex in ["9", "zz", "0x90"] {
+        let (src, error) = expect_error(&format!("{{ hex = \"{hex}\" }}"));
+        assert!(
+            matches!(error.kind, Kind::BadHex { key: "expect", .. }),
+            "hex = {hex:?}: {error:?}"
+        );
+        assert_exact_value_span(&src, &error.span, &format!("\"{hex}\""));
+    }
+    for hex in ["", "  "] {
+        let (src, error) = expect_error(&format!("{{ hex = \"{hex}\" }}"));
+        assert_eq!(error.kind, Kind::Empty("expect"), "hex = {hex:?}");
+        assert_exact_value_span(&src, &error.span, &format!("\"{hex}\""));
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_text_table_in_expect() {
+    let (src, error) = expect_error("{ text = \"\" }");
+
+    assert_eq!(error.kind, Kind::Empty("expect"));
+    assert_exact_value_span(&src, &error.span, "\"\"");
+}
+
+#[test]
+fn parse_reports_an_empty_expect_file_path() {
+    for literal in ["\"@\"", "{ file = \"\" }"] {
+        let (src, error) = expect_error(literal);
+        assert_eq!(error.kind, Kind::EmptyPath("expect"), "{literal}");
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
+    }
+}
+
+#[test]
+fn parse_reports_other_expect_value_types_as_wrong_type() {
+    for literal in ["5", "true", "1.5", "[\"90\"]", "[]"] {
+        let src = with(&format!("expect = {literal}"));
+        let error = single_error(&src);
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "expect",
+                expected: "a string or a one-key table"
+            },
+            "expect = {literal}"
+        );
+        assert_within(&src, &error.span, &format!("expect = {literal}"));
+    }
+}
+
+#[test]
+fn parse_reports_a_non_string_expect_table_value_as_wrong_type() {
+    for kind in ["hex", "text", "file"] {
+        let (src, error) = expect_error(&format!("{{ {kind} = 7 }}"));
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "expect",
+                expected: "a string"
+            },
+            "{kind}"
+        );
+        assert_exact_value_span(&src, &error.span, "7");
+    }
+}
+
+#[test]
+fn parse_reports_an_expect_table_that_is_not_one_key() {
+    for literal in [
+        "{}",
+        "{ hex = \"90\", text = \"a\" }",
+        "{ u32 = 1, u64 = 2 }",
+    ] {
+        let (src, error) = expect_error(literal);
+        assert_eq!(error.kind, Kind::OneKeyTable("expect"), "{literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_reports_an_unknown_expect_table_kind() {
+    for kind in ["bogus", "regex", "rule", "u16", "asm"] {
+        let (src, error) = expect_error(&format!("{{ {kind} = \"x\" }}"));
+        assert_eq!(
+            error.kind,
+            Kind::UnknownValueKind {
+                key: "expect",
+                kind: kind.into(),
+                expected: "`hex`, `text`, `u32`, `u64` or `file`"
+            },
+            "{kind}"
+        );
+        assert_key_span(&src, &error.span, kind);
+    }
+}
+
+#[test]
+fn parse_reports_a_bad_unsigned_integer_in_an_expect_table() {
+    let cases = [
+        ("u32", "-1", 0xffff_ffff),
+        ("u32", "4294967296", 0xffff_ffff),
+        ("u32", "\"12\"", 0xffff_ffff),
+        ("u64", "-1", u64::MAX),
+        ("u64", "\"0x1_0000_0000_0000_0000\"", u64::MAX),
+        ("u64", "1.5", u64::MAX),
+    ];
+    for (kind, literal, max) in cases {
+        let (src, error) = expect_error(&format!("{{ {kind} = {literal} }}"));
+        let expected_kind = if kind == "u32" { "u32" } else { "u64" };
+        assert_eq!(
+            error.kind,
+            Kind::Uint {
+                kind: expected_kind,
+                max
+            },
+            "{kind} = {literal}"
+        );
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_collects_the_errors_of_data_and_expect_together() {
+    let src = doc(&[SIG, "data = \"zz\"", "expect = \"yy\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::BadHex { key: "data", .. }))
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::BadHex { key: "expect", .. }))
+    );
+}
+
+#[test]
+fn parse_reports_a_bad_address_next_to_a_bad_expect() {
+    let src = doc(&[ARCH, DATA, "address = -1", "expect = \"zz\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| matches!(
+        e.kind,
+        Kind::Uint {
+            kind: "address",
+            ..
+        }
+    )));
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::BadHex { key: "expect", .. }))
+    );
+}
+
+#[test]
+fn parse_still_names_data_in_data_errors_when_expect_is_present() {
+    let src = doc(&[SIG, "data = \"zz\"", "expect = \"00\""]);
+    let error = single_error(&src);
+
+    assert!(matches!(error.kind, Kind::BadHex { key: "data", .. }));
 }
