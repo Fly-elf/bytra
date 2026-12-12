@@ -2,8 +2,38 @@ use std::iter;
 
 use super::private::Variant;
 
+/// A named patch from the crate's patch file, ready for [`Patcher::apply`](crate::Patcher::apply).
+///
+/// Patches cannot be built by hand: [`include_patches!`](crate::include_patches) defines one
+/// `&'static Patch` constant per patch. Two equal patches count as one, so a patch passed twice is
+/// applied once.
+///
+/// `&Patch` iterates over itself, so `apply` takes a single patch as well as any collection of
+/// them.
+///
+/// # Examples
+///
+/// ```no_run
+/// # mod patches {
+/// #   pub const DISABLE_UPDATE_CHECK: &bytra::Patch = &bytra::__private::leaf("a", &[]);
+/// #   pub const HIDE_BANNER: &bytra::Patch = &bytra::__private::leaf("b", &[]);
+/// # }
+/// use bytra::{Patch, Patcher};
+///
+/// # fn main() -> Result<(), bytra::Error> {
+/// Patcher::target("App").apply(patches::DISABLE_UPDATE_CHECK)?;
+/// Patcher::target("App").apply([patches::DISABLE_UPDATE_CHECK, patches::HIDE_BANNER])?;
+///
+/// let mut chosen: Vec<&Patch> = vec![patches::DISABLE_UPDATE_CHECK];
+/// # let quiet = true;
+/// if quiet {
+///     chosen.push(patches::HIDE_BANNER);
+/// }
+/// Patcher::target("App").apply(chosen)?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, PartialEq, Eq)]
-#[expect(missing_docs, reason = "skeleton")]
 pub struct Patch {
     pub(super) name: &'static str,
     pub(super) variants: &'static [Variant],
