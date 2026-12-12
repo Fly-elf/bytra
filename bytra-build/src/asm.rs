@@ -15,13 +15,11 @@ use crate::error::{AsmError, AsmErrorKind};
 const END_SYMBOL: &str = "__bytra_stub_end";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) enum Isa {
     Arm64,
     X86_64,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) fn llc_path() -> Result<PathBuf, AsmError> {
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
     let sysroot = rustc_output(&rustc, &["--print", "sysroot"])?;
@@ -64,7 +62,6 @@ fn locate(reason: String) -> AsmError {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) fn assemble(
     llc: &Path,
     isa: Isa,

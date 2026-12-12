@@ -84,14 +84,12 @@ pub(crate) struct RuleError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{kind}")]
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct AsmError {
     pub(crate) stub: Option<usize>,
     pub(crate) kind: AsmErrorKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) enum AsmErrorKind {
     #[error(
         "`llc` not found at `{}`: run `rustup component add llvm-tools`, or add \
