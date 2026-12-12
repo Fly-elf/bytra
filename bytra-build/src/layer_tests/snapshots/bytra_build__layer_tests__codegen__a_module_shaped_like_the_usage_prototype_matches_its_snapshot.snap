@@ -1,0 +1,48 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: source(&module)
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Family(::bytra::__private::Family::Arm64),
+        area: ::bytra::__private::Area::Sections(&[("__TEXT", "__text")]),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+    pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_1.yarac")),
+    };
+}
+/// Raise the retry limit from 3 to 10.
+pub const RETRY_LIMIT: &::bytra::Patch = &::bytra::__private::leaf(
+    "retry_limit",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"@\x01\x80R",
+                matches: ::bytra::Matches::Exactly(1),
+                skip_unmatched: false,
+            },
+        ]
+    },
+);
+pub const BANNER: &::bytra::Patch = &::bytra::__private::leaf(
+    "banner",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_1,
+                rule: "p0",
+                offset: 0,
+                data: b"Registered\0",
+                matches: ::bytra::Matches::All,
+                skip_unmatched: true,
+            },
+        ]
+    },
+);

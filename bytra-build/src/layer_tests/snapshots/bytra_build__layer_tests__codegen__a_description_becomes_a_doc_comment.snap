@@ -1,0 +1,28 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: src
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+}
+/// Raise the retry limit.
+pub const DOCUMENTED: &::bytra::Patch = &::bytra::__private::leaf(
+    "documented",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::All,
+                skip_unmatched: false,
+            },
+        ]
+    },
+);

@@ -1,0 +1,67 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: src
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+}
+pub const COUNTS: &::bytra::Patch = &::bytra::__private::leaf(
+    "counts",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::All,
+                skip_unmatched: false,
+            },
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::All,
+                skip_unmatched: true,
+            },
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::First,
+                skip_unmatched: false,
+            },
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::First,
+                skip_unmatched: true,
+            },
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::Exactly(3),
+                skip_unmatched: false,
+            },
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_0,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::Exactly(3),
+                skip_unmatched: true,
+            },
+        ]
+    },
+);

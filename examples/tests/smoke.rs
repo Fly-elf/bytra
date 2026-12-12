@@ -1,0 +1,287 @@
+//! End to end: the showcase patches applied to the demo binaries the build script compiled, then
+//! re-signed and run.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
+use patches::{
+    GREETING, LEGACY_BANNER, MORE_RETRIES_ARM64, MORE_RETRIES_X86_64, NO_UPDATE_CHECK_ARM64,
+    NO_UPDATE_CHECK_X86_64,
+};
+use tempfile::TempDir;
+
+mod patches {
+    bytra::include_patches!();
+}
+
+const ORIGINAL_OUTPUT: &str = "Hello from the demo app\nretries: 3\nupdate check: on\n";
+const PATCHED_OUTPUT: &str = "Hello from bytra!\nretries: 10\nupdate check: off\n";
+
+/// A copy of a demo binary `build.rs` wrote to `OUT_DIR`, in its own temp dir.
+struct Demo {
+    _dir: TempDir,
+    path: PathBuf,
+    original: Vec<u8>,
+}
+
+impl Demo {
+    fn copy(name: &str) -> Self {
+        let source = Path::new(env!("OUT_DIR")).join(name);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(name);
+        fs::copy(&source, &path).unwrap_or_else(|e| panic!("copy {}: {e}", source.display()));
+        let original = fs::read(&path).expect("read the copy");
+        Self {
+            _dir: dir,
+            path,
+            original,
+        }
+    }
+}
+
+fn resign(path: &Path) {
+    signers::codesign::blocking::sign_adhoc(path)
+        .force(true)
+        .run()
+        .unwrap_or_else(|e| panic!("re-sign {}: {e}", path.display()));
+}
+
+fn rosetta() -> bool {
+    !cfg!(target_arch = "aarch64")
+        || Command::new("arch")
+            .args(["-x86_64", "/usr/bin/true"])
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
+/// Runs the `arch` slice of `path`, or prints why this Mac can't and returns `None`.
+fn run_slice(path: &Path, arch: &str) -> Option<String> {
+    let reason = match arch {
+        "arm64" if !cfg!(target_arch = "aarch64") => Some("an Intel Mac can't run arm64 code"),
+        "x86_64" if !rosetta() => Some("x86_64 code needs Rosetta, which is not installed"),
+        "arm64" | "x86_64" => None,
+        other => panic!("no runner for {other}"),
+    };
+    if let Some(reason) = reason {
+        println!("skipped running the {arch} slice: {reason}");
+        return None;
+    }
+    let output = Command::new("arch")
+        .arg(format!("-{arch}"))
+        .arg(path)
+        .output()
+        .expect("spawn arch");
+    assert!(
+        output.status.success(),
+        "{arch} slice of {} failed: {}\n{}",
+        path.display(),
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(String::from_utf8(output.stdout).expect("UTF-8 output"))
+}
+
+fn assert_runs(path: &Path, arch: &str, expected: &str) {
+    if let Some(stdout) = run_slice(path, arch) {
+        assert_eq!(stdout, expected, "output of the {arch} slice");
+    }
+}
+
+fn entries(report: &Report) -> Vec<(&'static str, Arch, Status)> {
+    report
+        .entries()
+        .iter()
+        .map(|entry| (entry.patch, entry.arch, entry.status))
+        .collect()
+}
+
+fn applied() -> Status {
+    Status::Applied { matches: 1 }
+}
+
+#[test]
+fn the_fat_demo_takes_every_showcase_patch_in_each_slice() {
+    let demo = Demo::copy("demo");
+    assert_runs(&demo.path, "arm64", ORIGINAL_OUTPUT);
+    assert_runs(&demo.path, "x86_64", ORIGINAL_OUTPUT);
+
+    let report = Patcher::target(&demo.path)
+        .apply([
+            MORE_RETRIES_ARM64,
+            MORE_RETRIES_X86_64,
+            NO_UPDATE_CHECK_ARM64,
+            NO_UPDATE_CHECK_X86_64,
+            GREETING,
+            LEGACY_BANNER,
+        ])
+        .expect("apply the showcase patches");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("more-retries-arm64", Arch::Arm64, applied()),
+            ("more-retries-x86_64", Arch::X86_64, applied()),
+            ("no-update-check-arm64", Arch::Arm64, applied()),
+            ("no-update-check-x86_64", Arch::X86_64, applied()),
+            ("greeting", Arch::X86_64, applied()),
+            ("greeting", Arch::Arm64, applied()),
+            ("legacy-banner", Arch::X86_64, Status::Skipped),
+            ("legacy-banner", Arch::Arm64, Status::Skipped),
+        ]
+    );
+    assert_ne!(fs::read(&demo.path).unwrap(), demo.original);
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "arm64", PATCHED_OUTPUT);
+    assert_runs(&demo.path, "x86_64", PATCHED_OUTPUT);
+}
+
+#[test]
+fn the_arm64_demo_takes_its_own_patches_and_the_shared_ones() {
+    let demo = Demo::copy("demo_arm64");
+    assert_runs(&demo.path, "arm64", ORIGINAL_OUTPUT);
+
+    let report = Patcher::target(&demo.path)
+        .apply([
+            MORE_RETRIES_ARM64,
+            NO_UPDATE_CHECK_ARM64,
+            GREETING,
+            LEGACY_BANNER,
+        ])
+        .expect("apply the arm64 patches");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("more-retries-arm64", Arch::Arm64, applied()),
+            ("no-update-check-arm64", Arch::Arm64, applied()),
+            ("greeting", Arch::Arm64, applied()),
+            ("legacy-banner", Arch::Arm64, Status::Skipped),
+        ]
+    );
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "arm64", PATCHED_OUTPUT);
+}
+
+#[test]
+fn the_x86_64_demo_takes_its_own_patches_and_the_shared_ones() {
+    let demo = Demo::copy("demo_x86_64");
+    assert_runs(&demo.path, "x86_64", ORIGINAL_OUTPUT);
+
+    let report = Patcher::target(&demo.path)
+        .apply([
+            MORE_RETRIES_X86_64,
+            NO_UPDATE_CHECK_X86_64,
+            GREETING,
+            LEGACY_BANNER,
+        ])
+        .expect("apply the x86_64 patches");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("more-retries-x86_64", Arch::X86_64, applied()),
+            ("no-update-check-x86_64", Arch::X86_64, applied()),
+            ("greeting", Arch::X86_64, applied()),
+            ("legacy-banner", Arch::X86_64, Status::Skipped),
+        ]
+    );
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "x86_64", PATCHED_OUTPUT);
+}
+
+#[test]
+fn a_thin_demo_refuses_the_other_archs_patches_and_stays_untouched() {
+    let cases = [
+        (
+            "demo_arm64",
+            [
+                (MORE_RETRIES_X86_64, "more-retries-x86_64"),
+                (NO_UPDATE_CHECK_X86_64, "no-update-check-x86_64"),
+            ],
+        ),
+        (
+            "demo_x86_64",
+            [
+                (MORE_RETRIES_ARM64, "more-retries-arm64"),
+                (NO_UPDATE_CHECK_ARM64, "no-update-check-arm64"),
+            ],
+        ),
+    ];
+    for (name, foreign) in cases {
+        let demo = Demo::copy(name);
+
+        let error = Patcher::target(&demo.path)
+            .apply(
+                foreign
+                    .map(|(patch, _)| patch)
+                    .into_iter()
+                    .chain([GREETING]),
+            )
+            .expect_err("the other arch's patches have no slice here");
+
+        let Error::Patches(errors) = error else {
+            panic!("{name}: expected Error::Patches, got {error:?}");
+        };
+        let failed: Vec<_> = errors
+            .iter()
+            .map(|e| (e.patch, e.arch, e.kind.clone()))
+            .collect();
+        let expected: Vec<_> = foreign
+            .iter()
+            .map(|&(_, patch)| (patch, None, PatchErrorKind::NotApplicable))
+            .collect();
+        assert_eq!(failed, expected, "{name}");
+        assert_eq!(
+            errors[0].to_string(),
+            format!(
+                "{}: no slice of the target matches the patch's arch",
+                foreign[0].1
+            ),
+            "{name}"
+        );
+        assert_eq!(fs::read(&demo.path).unwrap(), demo.original, "{name}");
+    }
+}
+
+#[test]
+fn the_patch_file_is_not_a_mach_o_target() {
+    let patch_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("patches.toml");
+
+    let error = Patcher::target(&patch_file)
+        .apply(GREETING)
+        .expect_err("a TOML file is not a Mach-O file");
+
+    let Error::Format { path, reason } = error else {
+        panic!("expected Error::Format, got {error:?}");
+    };
+    assert_eq!(path, patch_file);
+    let head = fs::read(&patch_file).expect("read the patch file");
+    let magic = u32::from_be_bytes(head[..4].try_into().expect("four bytes"));
+    assert!(
+        reason.contains(&format!("unknown magic {magic:#x}")),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_missing_target_is_an_io_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let missing = dir.path().join("no-such-app");
+
+    let error = Patcher::target(&missing)
+        .apply(GREETING)
+        .expect_err("the target does not exist");
+
+    let Error::Io { path, source } = error else {
+        panic!("expected Error::Io, got {error:?}");
+    };
+    assert_eq!(path, missing);
+    assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+}

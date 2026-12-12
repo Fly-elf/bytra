@@ -1,0 +1,221 @@
+//! Compiles a TOML patch file into Rust constants from a build script, for the [`bytra`] runtime.
+//!
+//! [`compile`] checks every patch and fails the build, at file, line and column, on any mistake;
+//! [`include_patches!`] then brings in one constant per patch. Keep `bytra` and `bytra-build` on
+//! the same version: the generated code does not compile otherwise.
+//!
+//! `Cargo.toml`:
+//!
+//! ```toml
+#![doc = concat!("[dependencies]\nbytra = \"", env!("CARGO_PKG_VERSION"), "\"\n")]
+#![doc = concat!("[build-dependencies]\nbytra-build = \"", env!("CARGO_PKG_VERSION"), "\"")]
+//! ```
+//!
+//! `build.rs`:
+//!
+//! ```no_run
+//! fn main() -> Result<(), bytra_build::Error> {
+//!     bytra_build::compile("patches.toml")
+//! }
+//! ```
+//!
+//! `src/main.rs`, then applying the patches with [`bytra::Patcher`]:
+//!
+//! ```ignore
+//! mod patches {
+//!     bytra::include_patches!(); // pub const DISABLE_UPDATE_CHECK: &bytra::Patch, …
+//! }
+//! ```
+//!
+//! # The patch file
+//!
+//! `patches.toml`, next to `Cargo.toml`. Each table is one patch:
+//!
+//! ```toml
+//! [disable-update-check]                    # name: constant DISABLE_UPDATE_CHECK
+//! description = "Skip the update check."    # doc comment of the constant
+//! arch = "arm64"                            # slices to patch
+//! section = "__TEXT,__text"                 # where in the slice to search
+//! signature = "FD 7B BF A9 ?? ?? ?? 94"     # bytes to find
+//! offset = 4                                # where to write, from the match start
+//! data = "1F 20 03 D5"                      # bytes to write
+//! matches = 1                               # matches each slice must have
+//! skip_unmatched = true                     # a slice with no match is skipped, not an error
+//! ```
+//!
+//! Only `signature` and `data` are required. The constant is the name in upper case with `-`
+//! turned into `_`; a name starts with a letter or `_` and holds only letters, digits, `_` and `-`.
+//!
+//! ## Signatures
+//!
+//! | Form | `signature` | Finds |
+//! |---|---|---|
+//! | [hex] | `"48 8B ?? 08"` | `48 8B`, any byte, `08` |
+//! | [hex] | `"E8 [4] ( 74 \| 75 )"` | `E8`, any 4 bytes, then `74` or `75` |
+//! | [text] | `'"(Beta)"'` | the text `(Beta)` |
+//! | [regex] | `'/v[0-9]+\.[0-9]+/'` | `v1.2`, `v10.0`, … |
+//!
+//! Hex may also be written in braces, `"{ 48 8B ?? 08 }"`. Write text and regex in single quotes,
+//! a TOML literal string, so their quotes and backslashes reach the pattern as written.
+//!
+//! ## Where the bytes go
+//!
+//! `data` is written `offset` bytes from the start of each match:
+//!
+//! ```text
+//! signature = "E8 ?? ?? ?? ?? 84 C0"   offset = 5   data = "31 C0"
+//!
+//! before   E8 10 20 30 40 84 C0
+//! after    E8 10 20 30 40 31 C0
+//!          ^              ^
+//!          match start    +5
+//!
+//! signature = "C3"   offset = -2   data = "90 90"
+//!
+//! before   41 5C C3
+//! after    90 90 C3
+//!          ^     ^
+//!          -2    match start
+//! ```
+//!
+//! For a hex offset, use a string: `offset = "0x10"` or `"-0x10"`. The written bytes may reach past
+//! the match, but must stay inside the slice.
+//!
+//! ## Which slices
+//!
+//! ```toml
+//! arch = "arm64"
+//! ```
+//!
+//! | `arch` | Patches |
+//! |---|---|
+//! | none | every slice |
+//! | `"arm64"` | every arm64 slice: arm64, arm64e, arm64e.x1 |
+//! | `"x86_64"` | every x86-64 slice: x86_64, x86_64h |
+//! | `"arm64e"`, `"arm64e.x1"`, `"x86_64h"` | only slices of that subtype |
+//!
+//! ## Where to search
+//!
+//! ```toml
+//! segment = "__TEXT"                              # one segment
+//! section = "__TEXT,__text"                       # one section, "SEGMENT,section"
+//! section = ["__TEXT,__text", "__TEXT,__const"]   # several
+//! ```
+//!
+//! Use `segment` or `section`, not both; without either the whole slice is searched. Of a list,
+//! every one present in the slice is searched; none present fails when the patches are applied.
+//!
+//! ## How many matches
+//!
+//! ```toml
+//! matches = "first"
+//! skip_unmatched = true
+//! ```
+//!
+//! | `matches` | Each slice needs | Written |
+//! |---|---|---|
+//! | `"all"` (default) | at least 1 match | every match |
+//! | `"first"` | at least 1 match | the match at the lowest offset |
+//! | `2` | exactly 2 matches | every match |
+//!
+//! With `skip_unmatched = true` a slice with no match is skipped instead of failing;
+//! [`bytra::Patcher::skip_unmatched`] does the same for every patch.
+//!
+//! # Keys
+//!
+//! | Key | Required | Value | Default |
+//! |---|---|---|---|
+//! | `signature` | yes | hex, `'"text"'` or `'/regex/'` | |
+//! | `data` | yes | hex bytes, `"90 90"` | |
+//! | `offset` | no | integer, or string `"0x10"`, `"-0x10"` | `0` |
+//! | `arch` | no | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
+//! | `segment` | no | name or array of names | whole slice |
+//! | `section` | no | `"SEGMENT,section"` or array of them | whole slice |
+//! | `matches` | no | `"all"`, `"first"` or integer ≥ 1 | `"all"` |
+//! | `skip_unmatched` | no | `true` or `false` | `false` |
+//! | `description` | no | string | |
+//!
+//! Any other key is an error.
+//!
+//! # Errors
+//!
+//! ```toml
+//! [disable-update-check]
+//! arch = "arm65"
+//! signature = "FD 7B BF A9"
+//! data = "1F 20 03 D"
+//! macthes = 1
+//! ```
+//!
+//! fails the build with:
+//!
+//! ```text
+//! patches.toml:2:8: unknown arch `arm65`
+//! patches.toml:4:8: invalid hex in `data`: `D` has an odd number of hex digits
+//! patches.toml:5:1: unknown key `macthes`
+//! ```
+//!
+//! [hex]: https://virustotal.github.io/yara-x/docs/writing_rules/hex-patterns/
+//! [text]: https://virustotal.github.io/yara-x/docs/writing_rules/text-patterns/
+//! [regex]: https://virustotal.github.io/yara-x/docs/writing_rules/regular-expressions/
+#![doc = concat!("[`bytra`]: https://docs.rs/bytra/", env!("CARGO_PKG_VERSION"), "/bytra/")]
+#![doc = concat!(
+    "[`bytra::Patcher`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/struct.Patcher.html"
+)]
+#![doc = concat!(
+    "[`bytra::Patcher::skip_unmatched`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/struct.Patcher.html#method.skip_unmatched"
+)]
+#![doc = concat!(
+    "[`include_patches!`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/macro.include_patches.html"
+)]
+mod api {
+    mod compile;
+
+    pub use compile::compile;
+}
+
+mod diagnostic;
+mod error;
+
+mod codegen {
+    mod generate;
+    mod model;
+
+    pub(crate) use generate::generate;
+    pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
+}
+
+mod config {
+    mod model;
+    mod parse;
+
+    pub(crate) use model::{Arch, Area, Config, Matches, PatchDef, Spanned};
+    pub(crate) use parse::parse;
+}
+
+mod patch {
+    mod model;
+    mod set;
+
+    pub(crate) use model::{Patch, Scope, Variant};
+    pub(crate) use set::PatchSet;
+}
+
+mod rules;
+
+pub use api::compile;
+pub use error::Error;
+
+#[cfg(test)]
+mod layer_tests {
+    mod codegen;
+    mod config;
+    mod patch;
+    mod rules;
+}
