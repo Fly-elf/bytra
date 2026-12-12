@@ -17,7 +17,7 @@
 //! [disable-update-check]
 //! description = "Skip the update check at launch."
 //! arch = "arm64"
-//! section = "__TEXT,__text"
+//! segment = "__TEXT,__text"
 //! signature = "FD 7B BF A9 FD 03 00 91 ?? ?? ?? 94"
 //! offset = 8
 //! data = "1F 20 03 D5"
