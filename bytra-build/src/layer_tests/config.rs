@@ -1396,3 +1396,28 @@ fn parse_reports_asm_text_with_multibyte_characters_at_exact_spans() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_key_span(src, &errors[0].span, "bogus");
 }
+
+#[test]
+fn parse_does_not_ask_for_arch_again_when_the_arch_is_invalid() {
+    for line in ["arch = \"mips\"", "arch = 1"] {
+        let src = doc(&[SIG, line, "asm = \"nop\""]);
+        let errors = errs(&src);
+
+        assert_eq!(errors.len(), 1, "{line}: {errors:?}");
+        assert_ne!(errors[0].kind, Kind::AsmNeedsArch, "{line}");
+    }
+}
+
+#[test]
+fn parse_reports_a_bad_data_next_to_the_content_conflict() {
+    let src = doc(&[SIG, ARCH, "data = \"zz\"", "asm = \"nop\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::ContentConflict));
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::BadHex { key: "data", .. }))
+    );
+}
