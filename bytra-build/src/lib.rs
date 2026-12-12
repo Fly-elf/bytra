@@ -12,7 +12,6 @@ mod codegen {
     mod generate;
     mod model;
 
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use generate::generate;
     pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
 }
@@ -30,7 +29,6 @@ mod patch {
     mod set;
 
     pub(crate) use model::{Patch, Scope, Variant};
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use set::PatchSet;
 }
 
