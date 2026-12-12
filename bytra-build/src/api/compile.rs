@@ -1,11 +1,13 @@
 //! The `compile` flow.
 //!
-//! `compile` loads the patch set: the config is parsed, then each scope's rules are compiled,
-//! and every diagnostic from both stages is collected. Any diagnostic makes it return an error
-//! before generating or writing anything. Otherwise it generates the module, which validates the
-//! patch names (invalid or colliding) only now; a name error also returns before anything is
-//! written. Otherwise it writes the module, with the compiled rules, under `$OUT_DIR/bytra/`, and
-//! asks cargo to rerun the build script when the patch file changes.
+//! `compile` loads the patch set: the config is parsed, the files its values name are read, then
+//! each scope's rules are compiled, and every diagnostic is collected. Any diagnostic makes it
+//! return an error before generating or writing anything. Otherwise it generates the module, which
+//! validates the patch names (invalid or colliding) only now; a name error also returns before
+//! anything is written. Otherwise it writes the module, with the compiled rules, under
+//! `$OUT_DIR/bytra/`, and asks cargo to rerun the build script when the patch file or any file it
+//! read changes. On failure only the patch file is printed: cargo reruns a failed build script
+//! anyway.
 
 use std::{
     env, fs, io,
@@ -23,9 +25,11 @@ use crate::patch::{self, PatchSet};
 /// Compiles the patch file at `path` into the module `bytra`'s [`include_patches!`] includes.
 ///
 /// Call it from the build script: a relative `path` is resolved from the package root, where
-/// cargo runs build scripts. The generated module and the compiled signatures go to `OUT_DIR`,
-/// and cargo is told to rerun the build script when the patch file changes. On error nothing is
-/// written. The patch file format is described in the [crate documentation](crate).
+/// cargo runs build scripts. The files the patches name are read now, relative to the patch file
+/// (see [Files](crate#files)). The generated module and the compiled signatures go to `OUT_DIR`,
+/// and cargo is told to rerun the build script when the patch file, or any file it names, changes.
+/// On error nothing is written. The patch file format is described in the
+/// [crate documentation](crate).
 ///
 /// Logs one `info` line per call, with the patch file and `OUT_DIR`; see [Logging](crate#logging)
 /// to see it and the `debug` detail.
@@ -36,10 +40,15 @@ use crate::patch::{self, PatchSet};
 /// has one:
 ///
 /// - the patch file cannot be read, is not valid TOML, or has an unknown key or an invalid value;
-/// - a signature is not a valid YARA pattern;
+/// - a file a patch names cannot be read, is empty (`data`), or is not UTF-8 (`.yar`, `.s`);
+/// - a signature is not a valid YARA pattern, or a rule breaks the [limits on rules](crate#rules):
+///   a syntax error, `import` or `include`, not exactly one pattern, `global` or `private`, a
+///   reference to another rule, or a missing or ambiguous rule; errors inside a `.yar` file or a
+///   `{ rule }` string are reported at their line and column there, see [Errors](crate#errors);
 /// - an `asm` patch cannot be assembled: `llc` is missing (run `rustup component add
 ///   llvm-tools`), the code has an assembly error, assembles to no bytes, calls or branches outside
-///   itself, or leaves its section; assembly errors are reported at their line and column, see
+///   itself, or leaves its section; assembly errors are reported at their line and column in the
+///   string or the `.s` file, see
 ///   [Writing the bytes as assembly](crate#writing-the-bytes-as-assembly);
 /// - a patch name is invalid, or two names give the same constant; names are checked only once
 ///   the rest of the file is valid;

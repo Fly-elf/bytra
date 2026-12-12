@@ -4,7 +4,7 @@ use crate::diagnostic::Diagnostic;
 
 #[derive(thiserror::Error)]
 #[error("{}", Diagnostic::list(.diagnostics))]
-/// Every problem [`compile`](crate::compile) found in the patch file, one per line.
+/// Every problem [`compile`](crate::compile) found in the patch file and its files, one per line.
 ///
 /// Each line reads `file:line:column: message`, or just the message when the problem has no
 /// place in a file. `Debug` prints the same text, so a build script that returns the error from
