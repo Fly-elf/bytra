@@ -233,15 +233,27 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
                 Area::Whole => vec![slice.range.clone()],
                 Area::Segments(names) => names
                     .iter()
-                    .filter_map(|name| slice.segment(name))
+                    .filter_map(|name| {
+                        let range = slice.segment(name);
+                        if range.is_none() {
+                            debug!("{} slice: segment {name} absent", slice.arch);
+                        }
+                        range
+                    })
                     .collect(),
                 Area::Sections(pairs) => pairs
                     .iter()
-                    .filter_map(|(segment, section)| slice.section(segment, section))
+                    .filter_map(|(segment, section)| {
+                        let range = slice.section(segment, section);
+                        if range.is_none() {
+                            debug!("{} slice: section {segment},{section} absent", slice.arch);
+                        }
+                        range
+                    })
                     .collect(),
             };
             if ranges.is_empty() {
-                debug!("{} slice: scope has no segment or section", slice.arch);
+                debug!("{} slice: no listed segment or section present", slice.arch);
                 return Scan::Missing;
             }
             Scan::Hits(
