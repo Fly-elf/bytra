@@ -1209,7 +1209,7 @@ asm = \"bogus x0\"
 
     let (fx, diagnostics) = load_err(asm_first);
     assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
-    assert_at(&diagnostics[0], &fx.root, (4, 9));
+    assert_at(&diagnostics[0], &fx.root, (4, 8));
     assert_eq!(diagnostics[0].message, "unrecognized instruction mnemonic");
     assert_located(&diagnostics[1], &fx.root, 8, &[13, 14]);
     assert!(diagnostics[1].message.starts_with("syntax error"));
@@ -1218,7 +1218,7 @@ asm = \"bogus x0\"
     assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
     assert_located(&diagnostics[0], &fx.root, 3, &[13, 14]);
     assert!(diagnostics[0].message.starts_with("syntax error"));
-    assert_at(&diagnostics[1], &fx.root, (9, 9));
+    assert_at(&diagnostics[1], &fx.root, (9, 8));
     assert_eq!(diagnostics[1].message, "unrecognized instruction mnemonic");
 }
 

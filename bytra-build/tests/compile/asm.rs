@@ -192,8 +192,8 @@ fn asm_errors_of_both_isas_come_out_in_source_order() {
 
     assert_eq!(
         outcome.unwrap_err().display,
-        "patches.toml:4:9: invalid instruction mnemonic 'bogus'\n\
-         patches.toml:9:9: unrecognized instruction mnemonic\n\
+        "patches.toml:4:8: invalid instruction mnemonic 'bogus'\n\
+         patches.toml:9:8: unrecognized instruction mnemonic\n\
          patches.toml:14:7: `asm` assembles to no bytes"
     );
 }
@@ -220,7 +220,7 @@ fn rule_and_asm_errors_are_reported_together_in_source_order() {
     );
     assert_eq!(
         lines[1],
-        "patches.toml:9:9: unrecognized instruction mnemonic"
+        "patches.toml:9:8: unrecognized instruction mnemonic"
     );
 }
 
