@@ -502,11 +502,6 @@ fn rule_source(
         }),
         Signature::Rule(text) => {
             let inside = |offset| places.in_value(&text.span, &text.value, offset);
-            // The config keeps only the string; an unplaced error goes to its table's `{`.
-            let table_start = places.source[..text.span.start]
-                .rfind('{')
-                .unwrap_or(text.span.start);
-            let table = table_start..text.span.end;
             let cut = match YarFile::parse(&text.value) {
                 Ok(yar) => yar.cut(None, &ident).map_err(|error| vec![error]),
                 Err(errors) => Err(errors),
@@ -524,7 +519,7 @@ fn rule_source(
                     failures.list.extend(
                         errors
                             .iter()
-                            .map(|error| cut_failure(error, &table, places, inside)),
+                            .map(|error| cut_failure(error, &text.span, places, inside)),
                     );
                     None
                 }
