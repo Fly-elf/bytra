@@ -1,0 +1,221 @@
+//! A fake crate on disk and a child process that calls `compile` the way a build script does.
+//!
+//! `compile` reads `OUT_DIR` from the environment and prints `cargo::` lines on stdout, both
+//! process-wide: running it in a child keeps tests parallel and lets the parent read its stdout.
+
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use tempfile::TempDir;
+
+const CHILD_TEST: &str = "harness::child";
+const PATH_VAR: &str = "BYTRA_BUILD_TEST_COMPILE_PATH";
+const REPORT_VAR: &str = "BYTRA_BUILD_TEST_COMPILE_REPORT";
+
+pub const CONFIG: &str = "patches.toml";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// One patch, any slice, whole slice.
+pub const MINIMAL: &str = "[p]\nsignature = \"90 90\"\ndata = \"90\"\n";
+
+/// The build script side of `compile`: runs only when a parent test spawns it.
+#[test]
+#[ignore = "runs only as the child process of a compile test"]
+fn child() {
+    let (Some(path), Some(report)) = (env::var_os(PATH_VAR), env::var_os(REPORT_VAR)) else {
+        println!("skipped: not started by a compile test, nothing to compile");
+        return;
+    };
+    let report = PathBuf::from(report);
+    match bytra_build::compile(PathBuf::from(path)) {
+        Ok(()) => fs::write(report.join("ok"), "").unwrap(),
+        Err(error) => {
+            fs::write(report.join("display"), error.to_string()).unwrap();
+            fs::write(report.join("debug"), format!("{error:?}")).unwrap();
+        }
+    }
+}
+
+/// A temp dir holding `crate/` (the build script's working directory), `out/` (`OUT_DIR`) and
+/// `report/` (the child's result).
+pub struct Crate {
+    dir: TempDir,
+}
+
+/// What a child run of `compile` produced.
+pub struct Outcome {
+    pub error: Option<Failure>,
+    /// `cargo:` lines of the child's stdout, in order.
+    pub cargo_lines: Vec<String>,
+}
+
+/// `Display` and `Debug` of the returned `Error`.
+pub struct Failure {
+    pub display: String,
+    pub debug: String,
+}
+
+pub enum OutDir<'a> {
+    Default,
+    Unset,
+    At(&'a Path),
+}
+
+impl Crate {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for sub in ["crate", "out", "report"] {
+            fs::create_dir(dir.path().join(sub)).expect("temp subdir");
+        }
+        Self { dir }
+    }
+
+    /// A crate whose `patches.toml` holds `config`.
+    pub fn with_config(config: &str) -> Self {
+        let krate = Self::new();
+        krate.write(CONFIG, config);
+        krate
+    }
+
+    pub fn temp(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.temp().join("crate")
+    }
+
+    pub fn out_dir(&self) -> PathBuf {
+        self.temp().join("out")
+    }
+
+    pub fn bytra_dir(&self) -> PathBuf {
+        self.out_dir().join("bytra")
+    }
+
+    /// Writes `contents` at `rel` under the crate root.
+    pub fn write(&self, rel: &str, contents: &str) {
+        let path = self.root().join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("config dir");
+        }
+        fs::write(path, contents).expect("write config");
+    }
+
+    /// `compile(path)` with `OUT_DIR` = `out/`.
+    pub fn compile(&self, path: impl AsRef<Path>) -> Outcome {
+        self.compile_with(path, OutDir::Default)
+    }
+
+    pub fn compile_with(&self, path: impl AsRef<Path>, out_dir: OutDir<'_>) -> Outcome {
+        let report = self.temp().join("report");
+        for name in ["ok", "display", "debug"] {
+            let _ = fs::remove_file(report.join(name));
+        }
+        let mut command = Command::new(env::current_exe().expect("test binary path"));
+        command
+            .args([CHILD_TEST, "--exact", "--ignored", "--nocapture", "--quiet"])
+            .args(["--test-threads", "1"])
+            .current_dir(self.root())
+            .env(PATH_VAR, path.as_ref())
+            .env(REPORT_VAR, &report)
+            .env_remove("OUT_DIR");
+        match out_dir {
+            OutDir::Default => command.env("OUT_DIR", self.out_dir()),
+            OutDir::Unset => &mut command,
+            OutDir::At(dir) => command.env("OUT_DIR", dir),
+        };
+        let output = command.output().expect("spawn the child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "child failed ({}):\n--- stdout\n{stdout}\n--- stderr\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cargo_lines = stdout
+            .lines()
+            .filter_map(|line| line.find("cargo:").map(|at| line[at..].to_owned()))
+            .collect();
+        let error = if report.join("ok").exists() {
+            None
+        } else {
+            Some(Failure {
+                display: fs::read_to_string(report.join("display")).expect("child reported"),
+                debug: fs::read_to_string(report.join("debug")).expect("child reported"),
+            })
+        };
+        Outcome { error, cargo_lines }
+    }
+
+    /// `$OUT_DIR/bytra/patches.rs`.
+    pub fn generated(&self) -> String {
+        fs::read_to_string(self.bytra_dir().join("patches.rs")).expect("generated module")
+    }
+
+    /// File names directly inside `dir`.
+    pub fn entries(dir: &Path) -> BTreeSet<String> {
+        fs::read_dir(dir)
+            .expect("read dir")
+            .map(|entry| entry.expect("dir entry").file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// Identifiers of the rules in `$OUT_DIR/bytra/<rules_file>` that match `data`.
+    pub fn matching_rules(&self, rules_file: &str, data: &[u8]) -> BTreeSet<String> {
+        let blob = fs::read(self.bytra_dir().join(rules_file)).expect("rules file");
+        let rules = yara_x::Rules::deserialize(&blob).expect("the blob loads in yara-x");
+        let mut scanner = yara_x::Scanner::new(&rules);
+        let results = scanner.scan(data).expect("scan");
+        results
+            .matching_rules()
+            .map(|rule| rule.identifier().to_owned())
+            .collect()
+    }
+}
+
+impl Outcome {
+    pub fn unwrap_ok(&self) {
+        if let Some(failure) = &self.error {
+            panic!("expected Ok, got:\n{}", failure.display);
+        }
+    }
+
+    pub fn unwrap_err(&self) -> &Failure {
+        self.error.as_ref().expect("expected an Error, got Ok")
+    }
+
+    /// The `cargo::rerun-if-changed=` values, in order.
+    pub fn rerun(&self) -> Vec<&str> {
+        self.cargo_lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("cargo::rerun-if-changed="))
+            .collect()
+    }
+}
+
+impl Failure {
+    pub fn lines(&self) -> Vec<&str> {
+        self.display.split('\n').collect()
+    }
+}
+
+/// `src` without whitespace: formatting-independent substring checks.
+pub fn squeeze(src: &str) -> String {
+    src.split_whitespace().collect()
+}
+
+/// Every string literal of `squeezed` that follows `prefix` (e.g. `rule:"`), in order.
+pub fn quoted_after<'a>(squeezed: &'a str, prefix: &str) -> Vec<&'a str> {
+    squeezed
+        .match_indices(prefix)
+        .map(|(at, _)| {
+            let rest = &squeezed[at + prefix.len()..];
+            &rest[..rest.find('"').expect("closing quote")]
+        })
+        .collect()
+}
