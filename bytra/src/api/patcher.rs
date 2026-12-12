@@ -99,6 +99,8 @@ impl Patcher {
     /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
     /// empty [`Report`].
     ///
+    /// Logs one `info` line per call, even when it then fails; see the [crate docs](crate#logging).
+    ///
     /// <div class="warning">
     ///
     /// Patching a signed binary invalidates its code signature, and macOS kills an arm64 process
