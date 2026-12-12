@@ -24,19 +24,19 @@ pub(super) fn parse_arch(text: &str, span: Range<usize>) -> Result<Arch, ConfigE
     })
 }
 
-/// A string or a non-empty array of strings, each checked by `item`.
-#[expect(dead_code, reason = "skeleton")]
+/// A string or a non-empty array of strings, each checked by `item` and paired with its span.
 fn one_or_many<T>(
     value: &DeValue<'_>,
     span: Range<usize>,
     key: &'static str,
     expected: &'static str,
     item: impl Fn(&str) -> Option<T>,
-) -> Result<Vec<T>, ConfigError> {
+) -> Result<Vec<(Range<usize>, T)>, ConfigError> {
     let parse = |value: &DeValue<'_>, span: Range<usize>| {
         value
             .as_str()
             .and_then(&item)
+            .map(|parsed| (span.clone(), parsed))
             .ok_or_else(|| wrong_type(span, key, expected))
     };
     match value {
@@ -49,12 +49,50 @@ fn one_or_many<T>(
     }
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 pub(super) fn parse_segment(
     value: &DeValue<'_>,
     span: Range<usize>,
 ) -> Result<Vec<Place>, ConfigError> {
-    todo!()
+    let entries = one_or_many(
+        value,
+        span,
+        "segment",
+        "a \"SEGMENT\" or \"SEGMENT,section\" string, or an array of them",
+        |text| match text.split_once(',') {
+            None => Some(Place::Segment(text.to_owned())),
+            Some((segment, section)) => {
+                let valid = !segment.is_empty() && !section.is_empty() && !section.contains(',');
+                valid.then(|| Place::Section(segment.to_owned(), section.to_owned()))
+            }
+        },
+    )?;
+    let mut places: Vec<Place> = Vec::with_capacity(entries.len());
+    for (span, place) in entries {
+        if let Some(kind) = places.iter().find_map(|earlier| clash(earlier, &place)) {
+            return Err(error_at(span, kind));
+        }
+        places.push(place);
+    }
+    Ok(places)
+}
+
+fn clash(earlier: &Place, later: &Place) -> Option<ConfigErrorKind> {
+    match (earlier, later) {
+        (a, b) if a == b => Some(ConfigErrorKind::AreaDuplicate(match b {
+            Place::Segment(name) => name.clone(),
+            Place::Section(segment, section) => format!("{segment},{section}"),
+        })),
+        (Place::Segment(segment), Place::Section(owner, section))
+        | (Place::Section(owner, section), Place::Segment(segment))
+            if segment == owner =>
+        {
+            Some(ConfigErrorKind::AreaOverlap {
+                segment: segment.clone(),
+                section: section.clone(),
+            })
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn parse_offset(value: &DeValue<'_>, span: Range<usize>) -> Result<i64, ConfigError> {

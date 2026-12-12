@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use log::{debug, info, trace};
 
-use super::private::{Area, Scope};
+use super::private::{Area, Place, Scope};
 use super::resolve::{Scan, resolve};
 use super::{Patch, Report, Status};
 use crate::scan::Rules;
@@ -256,7 +256,27 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
         .collect()
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn area_ranges(slice: &macho::Slice, area: &Area) -> Vec<std::ops::Range<usize>> {
-    todo!()
+    match area {
+        Area::Whole => vec![slice.range.clone()],
+        Area::Places(places) => places
+            .iter()
+            .filter_map(|place| match place {
+                Place::Segment(name) => {
+                    let range = slice.segment(name);
+                    if range.is_none() {
+                        debug!("{} slice: segment {name} absent", slice.arch);
+                    }
+                    range
+                }
+                Place::Section(segment, section) => {
+                    let range = slice.section(segment, section);
+                    if range.is_none() {
+                        debug!("{} slice: section {segment},{section} absent", slice.arch);
+                    }
+                    range
+                }
+            })
+            .collect(),
+    }
 }

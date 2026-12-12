@@ -147,9 +147,21 @@ fn module(set: &PatchSet) -> codegen::Module {
     codegen::Module { scopes, patches }
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn area(places: &[config::Place]) -> codegen::Area {
-    todo!()
+    if places.is_empty() {
+        return codegen::Area::Whole;
+    }
+    codegen::Area::Places(
+        places
+            .iter()
+            .map(|place| match place {
+                config::Place::Segment(name) => codegen::Place::Segment(name.clone()),
+                config::Place::Section(segment, section) => {
+                    codegen::Place::Section(segment.clone(), section.clone())
+                }
+            })
+            .collect(),
+    )
 }
 
 fn patch(patch: &patch::Patch) -> codegen::Patch {
