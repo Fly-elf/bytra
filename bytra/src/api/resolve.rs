@@ -8,19 +8,16 @@ use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
 use crate::{PatchError, PatchErrorKind};
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) enum Scan {
     Missing,
     Hits(Vec<Hit>),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) struct Write {
     pub(super) offset: u64,
     pub(super) bytes: &'static [u8],
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) struct Resolved {
     pub(super) writes: Vec<Write>,
     pub(super) report: Report,
@@ -41,7 +38,6 @@ struct Pending {
     bytes: &'static [u8],
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(super) fn resolve(
     patches: &[&Patch],
     slices: &[Slice],

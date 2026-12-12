@@ -1,31 +1,67 @@
 use crate::macho::Arch;
 
+/// What [`Patcher::apply`](crate::Patcher::apply) did: one [`Entry`] per patch and selected slice.
+///
+/// With [`skip_unmatched`](crate::Patcher::skip_unmatched), a signature that no longer matches
+/// shows up here only, as [`Status::Skipped`].
+///
+/// # Examples
+///
+/// ```no_run
+/// # mod patches {
+/// #   pub const DISABLE_UPDATE_CHECK: &bytra::Patch = &bytra::__private::leaf("a", &[]);
+/// # }
+/// use bytra::{Patcher, Status};
+///
+/// # fn main() -> Result<(), bytra::Error> {
+/// let report = Patcher::target("App")
+///     .skip_unmatched()
+///     .apply(patches::DISABLE_UPDATE_CHECK)?;
+/// for entry in report.entries() {
+///     if entry.status == Status::Skipped {
+///         eprintln!("{} not applied to the {} slice", entry.patch, entry.arch);
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(missing_docs, reason = "skeleton")]
 pub struct Report {
     pub(super) entries: Vec<Entry>,
 }
 
 impl Report {
-    #[expect(missing_docs, reason = "skeleton")]
+    /// The entries, by patch in the order first passed to `apply`, then by slice in file order.
     pub fn entries(&self) -> &[Entry] {
-        todo!()
+        &self.entries
     }
 }
 
+/// The outcome of one patch on one slice of the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub struct Entry {
+    /// The patch's name, as written in the patch file.
     pub patch: &'static str,
+    /// The slice's architecture.
     pub arch: Arch,
+    /// Whether the patch was written to the slice or skipped.
     pub status: Status,
 }
 
+/// Whether a patch was written to a slice or skipped.
+///
+/// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(missing_docs, reason = "skeleton")]
 pub enum Status {
-    Applied { matches: usize },
+    /// The patch was written at every match it selects.
+    Applied {
+        /// How many matches were written: 1 for [`Matches::First`](crate::Matches::First).
+        matches: usize,
+    },
+    /// The signature had no match and unmatched slices are skipped, by
+    /// [`Patcher::skip_unmatched`](crate::Patcher::skip_unmatched) or by the patch itself; nothing
+    /// was written.
     Skipped,
 }

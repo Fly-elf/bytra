@@ -755,6 +755,46 @@ fn overlapping_hits_of_one_patch_name_the_patch_itself() {
 }
 
 #[test]
+fn overlaps_of_one_write_come_in_the_input_order_of_the_other_writes() {
+    // `a` comes first in the input but starts after `b`: both cover the start of `w`.
+    let shared = any();
+    let patches = [
+        patch(
+            "a",
+            Variant {
+                data: &[0; 6],
+                ..variant(shared, "p0")
+            },
+        ),
+        patch(
+            "b",
+            Variant {
+                data: &[1; 8],
+                ..variant(shared, "p1")
+            },
+        ),
+        patch(
+            "w",
+            Variant {
+                data: &[2; 2],
+                ..variant(shared, "p2")
+            },
+        ),
+    ];
+    let (result, _) = run(&patches, &thin(), false, |_, _| {
+        hits(&[("p0", 0x12), ("p1", 0x10), ("p2", 0x14)])
+    });
+    assert_eq!(
+        errors(result),
+        vec![
+            overlap("a", "b", 0x12),
+            overlap("w", "a", 0x14),
+            overlap("w", "b", 0x14),
+        ]
+    );
+}
+
+#[test]
 fn every_intersecting_pair_gives_one_overlap() {
     // a: 0x10..0x18, b: 0x12..0x16, c: 0x14..0x15, d: 0x18..0x1a (touches a only at its end).
     let shared = any();

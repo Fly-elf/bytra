@@ -9,27 +9,23 @@ use object::read::macho::{FatArch, MachHeader, MachOFatFile, Section as _, Segme
 use super::Arch;
 use crate::error::Malformed;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct Slice {
     pub(crate) arch: Arch,
     pub(crate) range: Range<usize>,
     segments: Vec<Segment>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 struct Segment {
     name: String,
     range: Range<usize>,
     sections: Vec<Section>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 struct Section {
     name: String,
     range: Range<usize>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) fn parse(data: &[u8]) -> Result<Vec<Slice>, Malformed> {
     let Some(&magic) = data.first_chunk::<4>() else {
         return Err(malformed("truncated header"));
@@ -166,7 +162,6 @@ impl Slice {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn segment(&self, name: &str) -> Option<Range<usize>> {
         self.segments
             .iter()
@@ -174,7 +169,6 @@ impl Slice {
             .map(|s| s.range.clone())
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn section(&self, segment: &str, section: &str) -> Option<Range<usize>> {
         self.segments
             .iter()

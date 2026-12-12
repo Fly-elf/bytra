@@ -4,9 +4,23 @@ use super::{Matches, Patch};
 use crate::macho::Arch;
 pub use crate::macho::Family;
 
-#[expect(unused_variables, reason = "skeleton")]
 pub const fn check_version(version: &str) {
-    todo!()
+    let expected = env!("CARGO_PKG_VERSION").as_bytes();
+    let found = version.as_bytes();
+    let mut same = expected.len() == found.len();
+    let mut index = 0;
+    while same && index < expected.len() {
+        same = expected[index] == found[index];
+        index += 1;
+    }
+    assert!(
+        same,
+        concat!(
+            "this is bytra ",
+            env!("CARGO_PKG_VERSION"),
+            ": use the same version of bytra and bytra-build"
+        )
+    );
 }
 
 pub const fn leaf(name: &'static str, variants: &'static [Variant]) -> Patch {
@@ -21,9 +35,12 @@ pub struct Scope {
 }
 
 impl fmt::Debug for Scope {
-    #[expect(unused_variables, reason = "skeleton")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        f.debug_struct("Scope")
+            .field("select", &self.select)
+            .field("area", &self.area)
+            .field("rules", &format_args!("<{} bytes>", self.rules.len()))
+            .finish()
     }
 }
 
