@@ -555,10 +555,10 @@ fn a_stub_ending_in_a_data_section_leaves_its_own() {
         (Isa::Arm64, "nop\n.section .rodata\n.word 1"),
     ];
     for (isa, stub) in cases {
-        let errors = failed(isa, &[stub]);
-        assert!(
-            errors.contains(&blamed(0, AsmErrorKind::LeavesSection)),
-            "{isa:?} {stub:?}: {errors:?}"
+        assert_eq!(
+            failed(isa, &[stub]),
+            vec![blamed(0, AsmErrorKind::LeavesSection)],
+            "{isa:?} {stub:?}"
         );
     }
 }
@@ -569,14 +569,11 @@ fn a_stub_ending_in_another_stubs_section_leaves_its_own() {
         Isa::X86_64,
         &["ret", ".section .text.p0,\"ax\",@progbits\nnop"],
     );
-    assert!(
-        errors.contains(&blamed(1, AsmErrorKind::LeavesSection)),
-        "{errors:?}"
-    );
+    assert_eq!(errors, vec![blamed(1, AsmErrorKind::LeavesSection)]);
 }
 
 #[test]
-fn bytes_in_another_section_with_nobody_to_blame_are_reported_without_a_stub() {
+fn bytes_in_another_section_are_blamed_on_their_stub_once() {
     let cases: [(Isa, &str); 2] = [
         (Isa::X86_64, "ret\n.pushsection .data\n.byte 1\n.popsection"),
         (Isa::Arm64, "ret\n.pushsection .data\n.word 1\n.popsection"),
@@ -585,10 +582,7 @@ fn bytes_in_another_section_with_nobody_to_blame_are_reported_without_a_stub() {
         let errors = failed(isa, &[stub]);
         assert_eq!(
             errors,
-            vec![AsmError {
-                stub: None,
-                kind: AsmErrorKind::LeavesSection
-            }],
+            vec![blamed(0, AsmErrorKind::LeavesSection)],
             "{isa:?} {stub:?}"
         );
     }
@@ -624,13 +618,16 @@ fn a_missing_llc_is_reported_with_its_path_and_no_stub() {
 }
 
 #[test]
-fn an_llc_that_fails_without_blaming_a_stub_is_a_run_error() {
+fn an_llc_that_fails_without_blaming_a_stub_gives_a_run_error_per_stub() {
     let errors =
         assemble(Path::new("/usr/bin/false"), Isa::Arm64, &["ret", "nop"]).expect_err("llc fails");
     assert!(
         matches!(
             errors.as_slice(),
-            [AsmError { stub: None, kind: AsmErrorKind::Run(reason) }] if !reason.is_empty()
+            [
+                AsmError { stub: Some(0), kind: AsmErrorKind::Run(first) },
+                AsmError { stub: Some(1), kind: AsmErrorKind::Run(second) },
+            ] if !first.is_empty() && !second.is_empty()
         ),
         "{errors:?}"
     );
@@ -644,12 +641,80 @@ fn an_llc_that_cannot_be_executed_is_a_run_error() {
         matches!(
             errors.as_slice(),
             [AsmError {
-                stub: None,
+                stub: Some(0),
                 kind: AsmErrorKind::Run(_)
             }]
         ),
         "{errors:?}"
     );
+}
+
+#[test]
+fn a_non_executable_llc_gives_a_run_error_per_stub() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let errors =
+        assemble(dir.path(), Isa::Arm64, &["ret", "nop", "ret"]).expect_err("not executable");
+    let stubs: Vec<_> = errors.iter().map(|error| error.stub).collect();
+    assert_eq!(stubs, vec![Some(0), Some(1), Some(2)], "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|e| matches!(e.kind, AsmErrorKind::Run(_)))
+    );
+}
+
+#[test]
+fn a_syntax_error_does_not_hide_the_errors_of_other_stubs() {
+    let errors = failed(
+        Isa::X86_64,
+        &[
+            "bogus eax",
+            "",
+            "call external_fn",
+            "ret\n.text",
+            "ret",
+            "nop\nfoo eax",
+        ],
+    );
+    assert_eq!(
+        errors,
+        vec![
+            syntax(0, 1, 1, "invalid instruction mnemonic 'bogus'"),
+            blamed(1, AsmErrorKind::Empty),
+            blamed(2, AsmErrorKind::Relocation),
+            blamed(3, AsmErrorKind::LeavesSection),
+            syntax(5, 2, 1, "invalid instruction mnemonic 'foo'"),
+        ]
+    );
+}
+
+#[test]
+fn a_stub_with_a_syntax_error_has_no_other_error() {
+    let errors = failed(Isa::Arm64, &["bl external_fn\nbogus x0", "bogus x0\n.text"]);
+    assert_eq!(
+        errors,
+        vec![
+            syntax(0, 2, 1, "unrecognized instruction mnemonic"),
+            syntax(1, 1, 1, "unrecognized instruction mnemonic"),
+        ]
+    );
+}
+
+#[test]
+fn the_same_named_label_in_two_stubs_assembles() {
+    let x86 = ".Lend:\njmp .Lend";
+    let bytes = assembled(
+        Isa::X86_64,
+        &[x86, x86, "loop:\njmp loop", "loop:\njmp loop"],
+    );
+    assert_eq!(bytes, vec![vec![0xEB, 0xFE]; 4]);
+
+    let arm = "b .Lend\nnop\n.Lend:\nret";
+    let bytes = assembled(Isa::Arm64, &[arm, arm]);
+    let encoded = vec![
+        0x02, 0x00, 0x00, 0x14, 0x1F, 0x20, 0x03, 0xD5, 0xC0, 0x03, 0x5F, 0xD6,
+    ];
+    assert_eq!(bytes, vec![encoded.clone(), encoded]);
 }
 
 fn assert_tmp_is_empty(tmp: &TempDir) {
@@ -694,4 +759,87 @@ fn the_temp_dir_is_removed_after_failed_runs() {
         },
     );
     assert_tmp_is_empty(&tmp);
+}
+
+#[test]
+fn an_unterminated_conditional_is_a_run_error_for_its_stub() {
+    let errors = failed(Isa::Arm64, &["ret", "nop\n.if 1"]);
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [AsmError { stub: Some(1), kind: AsmErrorKind::Run(reason) }]
+                if reason.contains("unmatched")
+        ),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn an_llc_that_writes_no_object_is_a_run_error_for_each_stub() {
+    let errors = assemble(Path::new("/usr/bin/true"), Isa::X86_64, &["ret", "nop"])
+        .expect_err("no object file");
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [
+                AsmError {
+                    stub: Some(0),
+                    kind: AsmErrorKind::Run(_)
+                },
+                AsmError {
+                    stub: Some(1),
+                    kind: AsmErrorKind::Run(_)
+                },
+            ]
+        ),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn an_unusable_temp_dir_is_a_run_error_for_each_stub() {
+    let missing = Path::new("/nonexistent/tmp");
+    isolated(
+        "an_unusable_temp_dir_is_a_run_error_for_each_stub",
+        &[("TMPDIR", missing.to_str())],
+        || {
+            let errors = assemble(
+                Path::new("/nonexistent/llc"),
+                Isa::Arm64,
+                &["ret", "nop", "ret"],
+            )
+            .expect_err("no temp dir");
+            let stubs: Vec<_> = errors.iter().map(|error| error.stub).collect();
+            assert_eq!(stubs, vec![Some(0), Some(1), Some(2)], "{errors:?}");
+            assert!(
+                errors
+                    .iter()
+                    .all(|e| matches!(e.kind, AsmErrorKind::Run(_)))
+            );
+        },
+    );
+}
+
+#[test]
+fn llc_path_fails_when_rustc_prints_invalid_utf8() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let rustc = script(dir.path(), "rustc", r"printf '\377\376'");
+    isolated(
+        "llc_path_fails_when_rustc_prints_invalid_utf8",
+        &[("RUSTC", rustc.to_str()), ("HOST", Some("my-host"))],
+        || assert_locate_error(llc_path()),
+    );
+}
+
+#[test]
+fn an_llc_that_prints_an_unparseable_error_is_a_run_error_with_its_text() {
+    let errors =
+        assemble(Path::new("/bin/ls"), Isa::Arm64, &["ret"]).expect_err("ls rejects the flags");
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [AsmError { stub: Some(0), kind: AsmErrorKind::Run(reason) }] if reason.contains("ls")
+        ),
+        "{errors:?}"
+    );
 }
