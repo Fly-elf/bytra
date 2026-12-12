@@ -8,11 +8,15 @@ use std::{
 };
 
 use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
-use examples::patches::{
+use patches::{
     GREETING, LEGACY_BANNER, MORE_RETRIES_ARM64, MORE_RETRIES_X86_64, NO_UPDATE_CHECK_ARM64,
     NO_UPDATE_CHECK_X86_64,
 };
 use tempfile::TempDir;
+
+mod patches {
+    bytra::include_patches!();
+}
 
 const ORIGINAL_OUTPUT: &str = "Hello from the demo app\nretries: 3\nupdate check: on\n";
 const PATCHED_OUTPUT: &str = "Hello from bytra!\nretries: 10\nupdate check: off\n";
