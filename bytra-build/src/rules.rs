@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use yara_x::Compiler;
-use yara_x_parser::Span;
 use yara_x_parser::ast::{AST, Error as AstError, Item, RuleFlags, WithSpan};
-use yara_x_parser::cst::{CST, SyntaxKind};
+use yara_x_parser::cst::{CSTStream, Event, SyntaxKind};
+use yara_x_parser::{Parser, Span};
 
 use crate::error::{CutError, CutErrorKind, RuleError};
 
@@ -77,18 +77,27 @@ impl<'s> YarFile<'s> {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let cst = CST::from(source);
-        let decls = cst
-            .root()
-            .children()
-            .filter(|node| node.kind() == SyntaxKind::RULE_DECL);
+        let mut depth = 0_usize;
+        let mut decls = Vec::new();
+        for event in CSTStream::from(Parser::new(source.as_bytes())) {
+            match event {
+                Event::Begin { kind, span } => {
+                    if depth == 1 && kind == SyntaxKind::RULE_DECL {
+                        decls.push(span.range());
+                    }
+                    depth += 1;
+                }
+                Event::End { .. } => depth -= 1,
+                _ => {}
+            }
+        }
         let rules = ast
             .rules()
             .zip(decls)
-            .map(|(rule, decl)| Decl {
+            .map(|(rule, text)| Decl {
                 name: rule.identifier.name,
                 ident: rule.identifier.span().range(),
-                text: decl.span().range(),
+                text,
                 global: rule.flags.contains(RuleFlags::Global),
                 private: rule.flags.contains(RuleFlags::Private),
                 patterns: rule.patterns.as_ref().map_or(0, Vec::len),
