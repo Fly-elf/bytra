@@ -5,7 +5,7 @@ mod support;
 
 use std::panic::{self, AssertUnwindSafe};
 
-use bytra::__private::{Area, Family, Place, Scope, Select, Variant, check_version};
+use bytra::__private::{Area, Family, Place, Scope, Select, check_version};
 use bytra::{Arch, Matches};
 
 use support::patches::*;
@@ -164,50 +164,47 @@ fn patches_differ_when_anything_in_them_differs() {
             "offset",
             patch(
                 "p",
-                vec![Variant {
-                    offset: 4,
-                    ..base()
-                }],
+                vec![spec("", &[0x90]).offset(4).variant_in(scope, "r0")],
             ),
         ),
         (
             "data",
-            patch(
-                "p",
-                vec![Variant {
-                    data: &[0x91],
-                    ..base()
-                }],
-            ),
+            patch("p", vec![spec("", &[0x91]).variant_in(scope, "r0")]),
         ),
         (
             "matches",
             patch(
                 "p",
-                vec![Variant {
-                    matches: Matches::First,
-                    ..base()
-                }],
+                vec![
+                    spec("", &[0x90])
+                        .matches(Matches::First)
+                        .variant_in(scope, "r0"),
+                ],
             ),
         ),
         (
             "exact count",
             patch(
                 "p",
-                vec![Variant {
-                    matches: Matches::Exactly(2),
-                    ..base()
-                }],
+                vec![
+                    spec("", &[0x90])
+                        .matches(Matches::Exactly(2))
+                        .variant_in(scope, "r0"),
+                ],
             ),
         ),
         (
             "skip_unmatched",
             patch(
                 "p",
-                vec![Variant {
-                    skip_unmatched: true,
-                    ..base()
-                }],
+                vec![spec("", &[0x90]).skip_unmatched().variant_in(scope, "r0")],
+            ),
+        ),
+        (
+            "expect",
+            patch(
+                "p",
+                vec![spec("", &[0x90]).expect(&[0x00]).variant_in(scope, "r0")],
             ),
         ),
         (
@@ -285,4 +282,56 @@ fn patches_differ_when_anything_in_them_differs() {
     for (what, other) in others {
         assert_ne!(reference, other, "{what}");
     }
+}
+
+#[test]
+fn address_patches_are_equal_when_every_field_is_equal() {
+    let make = || single_address("p", address(0x1_0010_0000, &[1, 2]).expect(&[0, 0]));
+    assert_eq!(make(), make());
+}
+
+#[test]
+fn address_patches_differ_when_anything_in_them_differs() {
+    let reference = single_address("p", address(0x1_0010_0000, &[1, 2]).expect(&[0, 0]));
+    let others = [
+        (
+            "name",
+            single_address("q", address(0x1_0010_0000, &[1, 2]).expect(&[0, 0])),
+        ),
+        (
+            "address",
+            single_address("p", address(0x1_0010_0004, &[1, 2]).expect(&[0, 0])),
+        ),
+        (
+            "data",
+            single_address("p", address(0x1_0010_0000, &[1, 3]).expect(&[0, 0])),
+        ),
+        (
+            "expect",
+            single_address("p", address(0x1_0010_0000, &[1, 2]).expect(&[0, 1])),
+        ),
+        (
+            "no expect",
+            single_address("p", address(0x1_0010_0000, &[1, 2])),
+        ),
+        (
+            "select",
+            single_address(
+                "p",
+                address(0x1_0010_0000, &[1, 2])
+                    .select(Select::Exact(Arch::Arm64))
+                    .expect(&[0, 0]),
+            ),
+        ),
+    ];
+    for (what, other) in others {
+        assert_ne!(reference, other, "{what}");
+    }
+}
+
+#[test]
+fn an_address_variant_never_equals_a_signature_variant() {
+    let signature = single("p", spec("{ de ad be ef }", &[1, 2]));
+    let address = single_address("p", address(0, &[1, 2]));
+    assert_ne!(signature, address);
 }
