@@ -24,6 +24,7 @@ fn build_demo() {
             command.args(["-arch", arch]);
         }
         let status = command
+            .arg("-Wl,-segaddr,__BYTRA,0x100100000")
             .arg("-o")
             .arg(out_dir.join(name))
             .arg("demo/app.c")
