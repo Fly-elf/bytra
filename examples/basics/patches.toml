@@ -1,5 +1,9 @@
 # Patches for the demo app (demo/app.c). Each one shows a key more than the one before.
 
+# Where `signature` rule files and `data` / `asm` files are read from, relative to this file.
+rules = "rules"
+data = "data"
+
 # Raise the retry limit from 3 to 10, on arm64 slices only, searched in the code section.
 [more-retries-arm64]
 description = "Raise the retry limit from 3 to 10 on arm64."
@@ -68,3 +72,27 @@ asm = '''
 movl $30, %eax
 ret
 '''
+
+# `{ text }` is UTF-8 bytes with no hex and no quoting, as a signature and as data. The new text is as long
+# as the old one: the string's NUL terminator stays.
+[update-server]
+description = "Point the update check at the internal mirror."
+section = "__TEXT,__const"
+signature = { text = "updates.demo.example" }
+data = { text = "mirror.demo.internal" }
+
+# `"@file.yar::rule"` finds what one rule of a file in `rules` finds, and keeps its condition. `"@file"`
+# as `data` writes the file in `data` byte for byte: banner.txt has no trailing newline.
+[release-banner]
+description = "Rename the release banner."
+section = "__TEXT,__const"
+signature = "@banner.yar::release_banner"
+data = "@banner.txt"
+
+# `{ u32 }` is a number as its four little-endian bytes, as a signature and as data.
+[protocol-magic]
+description = "Bump the protocol magic."
+section = "__TEXT,__const"
+signature = { u32 = 0xac3e0002 }
+matches = 1
+data = { u32 = 0xac3e0003 }
