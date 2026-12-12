@@ -1453,6 +1453,17 @@ fn signature_file(signature: Signature) -> (Spanned<PathBuf>, Option<String>) {
     }
 }
 
+/// The value a table literal such as `{ file = "x" }` wraps; a bare literal is its own value.
+fn inner_of(literal: &str) -> &str {
+    match literal.strip_prefix("{ ") {
+        Some(table) => {
+            let (_, value) = table.split_once(" = ").expect("a key and a value");
+            value.strip_suffix(" }").expect("a closed table")
+        }
+        None => literal,
+    }
+}
+
 fn data_error(literal: &str) -> (String, ConfigError) {
     let src = with_data(&format!("data = {literal}"));
     let error = single_error(&src);
@@ -1589,7 +1600,7 @@ fn parse_reports_an_empty_setting_path() {
             Kind::EmptyPath("data")
         };
         assert_eq!(error.kind, expected, "{line}");
-        assert_within(&src, &error.span, &line);
+        assert_exact_value_span(&src, &error.span, "\"\"");
     }
 }
 
@@ -1761,12 +1772,14 @@ fn parse_reports_an_empty_signature_file_path() {
     for literal in [
         "\"@\"",
         "\"@::rule\"",
+        "\"@::\"",
         "{ file = \"\" }",
         "{ file = \"::rule\" }",
+        "{ file = \"::\" }",
     ] {
         let (src, error) = signature_error(literal);
         assert_eq!(error.kind, Kind::EmptyPath("signature"), "{literal}");
-        assert_within(&src, &error.span, &format!("signature = {literal}"));
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
     }
 }
 
@@ -1782,7 +1795,7 @@ fn parse_reports_an_empty_rule_name_in_a_signature_file() {
             },
             "{literal}"
         );
-        assert_within(&src, &error.span, &format!("signature = {literal}"));
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
     }
 }
 
@@ -1985,10 +1998,14 @@ fn parse_reports_an_empty_signature_value() {
         "{ text = \"\" }",
         "{ regex = \"\" }",
         "{ rule = \"\" }",
+        "{ hex = \"  \" }",
+        "{ hex = \"\\t\\n\" }",
+        "{ rule = \"   \" }",
+        "{ rule = \"\\n\" }",
     ] {
         let (src, error) = signature_error(literal);
         assert_eq!(error.kind, Kind::Empty("signature"), "{literal}");
-        assert_within(&src, &error.span, &format!("signature = {literal}"));
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
     }
 }
 
@@ -2002,7 +2019,7 @@ fn parse_reports_a_signature_table_that_is_not_one_key() {
     ] {
         let (src, error) = signature_error(literal);
         assert_eq!(error.kind, Kind::OneKeyTable("signature"), "{literal}");
-        assert_within(&src, &error.span, &format!("signature = {literal}"));
+        assert_exact_value_span(&src, &error.span, literal);
     }
 }
 
@@ -2019,7 +2036,7 @@ fn parse_reports_an_unknown_signature_table_kind() {
             },
             "{kind}"
         );
-        assert_within(&src, &error.span, &format!("signature = {{ {kind}"));
+        assert_key_span(&src, &error.span, kind);
     }
 }
 
@@ -2073,7 +2090,7 @@ fn parse_reports_a_bad_unsigned_integer_in_a_signature_table() {
             }
         };
         assert_eq!(error.kind, expected, "{kind} = {literal}");
-        assert_within(&src, &error.span, &format!("signature = {{ {kind}"));
+        assert_exact_value_span(&src, &error.span, literal);
     }
 }
 
@@ -2139,7 +2156,7 @@ fn parse_reports_an_empty_data_file_path() {
     for literal in ["\"@\"", "{ file = \"\" }"] {
         let (src, error) = data_error(literal);
         assert_eq!(error.kind, Kind::EmptyPath("data"), "{literal}");
-        assert_within(&src, &error.span, &format!("data = {literal}"));
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
     }
 }
 
@@ -2166,11 +2183,12 @@ fn parse_reports_bad_and_empty_hex_in_a_data_table() {
             matches!(error.kind, Kind::BadHex { key: "data", .. }),
             "hex = {hex:?}: {error:?}"
         );
-        assert_within(&src, &error.span, &format!("data = {{ hex = \"{hex}\" }}"));
+        assert_exact_value_span(&src, &error.span, &format!("\"{hex}\""));
     }
     for hex in ["", "  "] {
-        let (_, error) = data_error(&format!("{{ hex = \"{hex}\" }}"));
+        let (src, error) = data_error(&format!("{{ hex = \"{hex}\" }}"));
         assert_eq!(error.kind, Kind::Empty("data"), "hex = {hex:?}");
+        assert_exact_value_span(&src, &error.span, &format!("\"{hex}\""));
     }
 }
 
@@ -2198,7 +2216,7 @@ fn parse_reports_an_empty_text_data_table() {
     let (src, error) = data_error("{ text = \"\" }");
 
     assert_eq!(error.kind, Kind::Empty("data"));
-    assert_within(&src, &error.span, "data = { text = \"\" }");
+    assert_exact_value_span(&src, &error.span, "\"\"");
 }
 
 #[test]
@@ -2285,7 +2303,7 @@ fn parse_reports_a_bad_unsigned_integer_in_a_data_table() {
             }
         };
         assert_eq!(error.kind, expected, "{kind} = {literal}");
-        assert_within(&src, &error.span, &format!("data = {{ {kind}"));
+        assert_exact_value_span(&src, &error.span, literal);
     }
 }
 
@@ -2299,7 +2317,7 @@ fn parse_reports_a_data_table_that_is_not_one_key() {
     ] {
         let (src, error) = data_error(literal);
         assert_eq!(error.kind, Kind::OneKeyTable("data"), "{literal}");
-        assert_within(&src, &error.span, &format!("data = {literal}"));
+        assert_exact_value_span(&src, &error.span, literal);
     }
 }
 
@@ -2316,7 +2334,7 @@ fn parse_reports_an_unknown_data_table_kind() {
             },
             "{kind}"
         );
-        assert_within(&src, &error.span, &format!("data = {{ {kind}"));
+        assert_key_span(&src, &error.span, kind);
     }
 }
 
@@ -2413,7 +2431,7 @@ fn parse_reports_an_empty_asm_file_path() {
     for literal in ["\"@\"", "{ file = \"\" }"] {
         let (src, error) = asm_error(literal);
         assert_eq!(error.kind, Kind::EmptyPath("asm"), "{literal}");
-        assert_within(&src, &error.span, &format!("asm = {literal}"));
+        assert_exact_value_span(&src, &error.span, inner_of(literal));
     }
 }
 
@@ -2444,7 +2462,7 @@ fn parse_reports_an_unknown_asm_table_kind() {
             },
             "{kind}"
         );
-        assert_within(&src, &error.span, &format!("asm = {{ {kind}"));
+        assert_key_span(&src, &error.span, kind);
     }
 }
 
@@ -2581,4 +2599,62 @@ fn parse_reports_value_errors_at_byte_spans_after_multibyte_characters() {
         .find(|e| e.kind == Kind::UnknownKey("bogus".into()))
         .expect("unknown key");
     assert_key_span(src, &unknown.span, "bogus");
+}
+
+#[test]
+fn parse_reports_an_asm_table_that_is_not_one_key() {
+    for literal in [
+        "{}",
+        "{ file = \"a.s\", text = \"nop\" }",
+        "{ file = \"a.s\", file2 = \"b.s\" }",
+    ] {
+        let (src, error) = asm_error(literal);
+        assert_eq!(error.kind, Kind::OneKeyTable("asm"), "{literal}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
+}
+
+#[test]
+fn parse_does_not_count_whitespace_only_text_or_regex_as_empty() {
+    assert_eq!(signature_of("{ text = \" \" }"), "{ 20 }");
+    assert_eq!(signature_of("{ regex = \" \" }"), "/ /");
+}
+
+#[test]
+fn parse_escapes_a_slash_after_an_even_run_of_backslashes() {
+    assert_eq!(signature_of("{ regex = 'a\\\\/b' }"), "/a\\\\\\/b/");
+    assert_eq!(signature_of("{ regex = 'a\\\\\\/b' }"), "/a\\\\\\/b/");
+}
+
+#[test]
+fn parse_accepts_only_a_lowercase_0x_prefix_in_unsigned_strings() {
+    for kind in ["u32", "u64"] {
+        for literal in ["\"0X10\"", "\"0Xff\""] {
+            let (src, error) = data_error(&format!("{{ {kind} = {literal} }}"));
+            assert!(
+                matches!(error.kind, Kind::Uint { .. }),
+                "{kind} = {literal}"
+            );
+            assert_exact_value_span(&src, &error.span, literal);
+            let (_, error) = signature_error(&format!("{{ {kind} = {literal} }}"));
+            assert!(
+                matches!(error.kind, Kind::Uint { .. }),
+                "{kind} = {literal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parse_reports_a_non_string_setting_at_its_value() {
+    for (line, literal) in [
+        ("rules = 5", "5"),
+        ("data = true", "true"),
+        ("rules = [\"a\"]", "[\"a\"]"),
+    ] {
+        let src = with_settings(&[line]);
+        let error = single_error(&src);
+        assert!(matches!(error.kind, Kind::WrongType { .. }), "{line}");
+        assert_exact_value_span(&src, &error.span, literal);
+    }
 }
