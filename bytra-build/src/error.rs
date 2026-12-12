@@ -4,7 +4,23 @@ use crate::diagnostic::Diagnostic;
 
 #[derive(thiserror::Error)]
 #[error("{}", Diagnostic::list(.diagnostics))]
-#[expect(missing_docs, reason = "skeleton")]
+/// Every problem [`compile`](crate::compile) found in the patch file, one per line.
+///
+/// Each line reads `file:line:column: message`, or just the message when the problem has no
+/// place in a file. `Debug` prints the same text, so a build script that returns the error from
+/// `main`, or unwraps it, shows the list as is.
+///
+/// # Examples
+///
+/// Reporting each problem as a cargo error, from `build.rs`:
+///
+/// ```no_run
+/// if let Err(error) = bytra_build::compile("patches.toml") {
+///     for line in error.to_string().lines() {
+///         println!("cargo::error={line}");
+///     }
+/// }
+/// ```
 pub struct Error {
     pub(crate) diagnostics: Vec<Diagnostic>,
 }

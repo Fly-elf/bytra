@@ -9,8 +9,39 @@ use crate::diagnostic::Diagnostic;
 use crate::error::Error;
 use crate::patch::{self, PatchSet};
 
-#[expect(clippy::missing_errors_doc, reason = "skeleton")]
-#[expect(missing_docs, reason = "skeleton")]
+/// Compiles the patch file at `path` into the module `bytra`'s [`include_patches!`] includes.
+///
+/// Call it from the build script: a relative `path` is resolved from the package root, where
+/// cargo runs build scripts. The generated module and the compiled signatures go to `OUT_DIR`,
+/// and cargo is told to rerun the build script when the patch file changes. On error nothing is
+/// written. The patch file format is described in the [crate documentation](crate).
+///
+/// # Errors
+///
+/// Returns an [`Error`] listing every problem found, each at its file, line and column when it
+/// has one:
+///
+/// - the patch file cannot be read, is not valid TOML, or has an unknown key or an invalid value;
+/// - a signature is not a valid YARA pattern;
+/// - a patch name is invalid, or two names give the same constant; names are checked only once
+///   the rest of the file is valid;
+/// - `OUT_DIR` is not set, because `compile` was not called from a build script;
+/// - a generated file cannot be written.
+///
+/// # Examples
+///
+/// `build.rs`:
+///
+/// ```no_run
+/// fn main() -> Result<(), bytra_build::Error> {
+///     bytra_build::compile("patches.toml")
+/// }
+/// ```
+#[doc = concat!(
+    "[`include_patches!`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/macro.include_patches.html"
+)]
 pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
     let path = path.as_ref();
     match build(path) {
