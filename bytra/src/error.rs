@@ -199,9 +199,18 @@ fn expected_count(expected: &Matches) -> String {
     }
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn byte_text(bytes: &[u8]) -> String {
-    todo!()
+    const SHOWN: usize = 16;
+    let mut text = bytes
+        .iter()
+        .take(SHOWN)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if bytes.len() > SHOWN {
+        text.push_str(" …");
+    }
+    text
 }
 
 fn signed_hex(value: i64) -> String {
