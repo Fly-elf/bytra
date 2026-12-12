@@ -7,6 +7,7 @@ mod areas;
 mod failures;
 mod harness;
 mod input;
+mod logging;
 mod matches;
 mod slices;
 mod write;
