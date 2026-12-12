@@ -80,7 +80,10 @@ pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
         None => info!("compiling {} (OUT_DIR not set)", path.display()),
     }
     match build(path) {
-        Ok(files) => {
+        Ok((files, warnings)) => {
+            for warning in warnings {
+                println!("cargo::warning={warning}");
+            }
             for file in files {
                 debug!("rerun-if-changed {}", file.display());
                 println!("cargo::rerun-if-changed={}", file.display());
@@ -96,7 +99,7 @@ pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
     }
 }
 
-fn build(path: &Path) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
+fn build(path: &Path) -> Result<(Vec<PathBuf>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let out_dir = env::var_os("OUT_DIR").map(PathBuf::from).ok_or_else(|| {
         vec![message(
             "OUT_DIR is not set: call bytra_build::compile from a build script".to_owned(),
@@ -120,7 +123,7 @@ fn build(path: &Path) -> Result<Vec<PathBuf>, Vec<Diagnostic>> {
         write(&dir.join(format!("scope_{index}.yarac")), &scope.rules)?;
     }
     write(&dir.join("patches.rs"), source.as_bytes())?;
-    Ok(set.files().to_vec())
+    Ok((set.files().to_vec(), set.warnings().to_vec()))
 }
 
 fn module(set: &PatchSet) -> codegen::Module {
@@ -129,22 +132,24 @@ fn module(set: &PatchSet) -> codegen::Module {
         .iter()
         .enumerate()
         .map(|(index, scope)| codegen::Scope {
-            select: match scope.arch {
-                None => codegen::Select::Any,
-                Some(config::Arch::Arm64) => codegen::Select::Family(codegen::Family::Arm64),
-                Some(config::Arch::X86_64) => codegen::Select::Family(codegen::Family::X86_64),
-                Some(config::Arch::Arm64e) => codegen::Select::Subtype(codegen::Subtype::Arm64e),
-                Some(config::Arch::Arm64eX1) => {
-                    codegen::Select::Subtype(codegen::Subtype::Arm64eX1)
-                }
-                Some(config::Arch::X86_64h) => codegen::Select::Subtype(codegen::Subtype::X86_64h),
-            },
+            select: select(scope.arch),
             area: area(&scope.area),
             rules_file: format!("scope_{index}.yarac"),
         })
         .collect();
     let patches = set.patches().iter().map(patch).collect();
     codegen::Module { scopes, patches }
+}
+
+fn select(arch: Option<config::Arch>) -> codegen::Select {
+    match arch {
+        None => codegen::Select::Any,
+        Some(config::Arch::Arm64) => codegen::Select::Family(codegen::Family::Arm64),
+        Some(config::Arch::X86_64) => codegen::Select::Family(codegen::Family::X86_64),
+        Some(config::Arch::Arm64e) => codegen::Select::Subtype(codegen::Subtype::Arm64e),
+        Some(config::Arch::Arm64eX1) => codegen::Select::Subtype(codegen::Subtype::Arm64eX1),
+        Some(config::Arch::X86_64h) => codegen::Select::Subtype(codegen::Subtype::X86_64h),
+    }
 }
 
 fn area(places: &[config::Place]) -> codegen::Area {
@@ -164,9 +169,40 @@ fn area(places: &[config::Place]) -> codegen::Area {
     )
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn patch(patch: &patch::Patch) -> codegen::Patch {
-    todo!()
+    codegen::Patch {
+        name: patch.name.clone(),
+        description: patch.description.clone(),
+        variants: patch
+            .variants
+            .iter()
+            .map(|variant| codegen::Variant {
+                select: select(variant.arch),
+                locator: match &variant.locator {
+                    patch::Locator::Signature {
+                        scope,
+                        rule,
+                        offset,
+                        matches,
+                        skip_unmatched,
+                    } => codegen::Locator::Signature {
+                        scope: *scope,
+                        rule: rule.clone(),
+                        offset: *offset,
+                        matches: match matches {
+                            config::Matches::All => codegen::Matches::All,
+                            config::Matches::First => codegen::Matches::First,
+                            config::Matches::Exactly(n) => codegen::Matches::Exactly(*n),
+                        },
+                        skip_unmatched: *skip_unmatched,
+                    },
+                    patch::Locator::Address(address) => codegen::Locator::Address(*address),
+                },
+                data: variant.data.clone(),
+                expect: variant.expect.clone(),
+            })
+            .collect(),
+    }
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {

@@ -42,7 +42,6 @@ pub(crate) struct Patch {
     pub(crate) variants: Vec<Variant>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct Variant {
     pub(crate) select: Select,
     pub(crate) locator: Locator,
@@ -50,7 +49,6 @@ pub(crate) struct Variant {
     pub(crate) expect: Option<Vec<u8>>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) enum Locator {
     Signature {
         scope: usize,
@@ -62,7 +60,6 @@ pub(crate) enum Locator {
     Address(u64),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) enum Matches {
     All,
     First,

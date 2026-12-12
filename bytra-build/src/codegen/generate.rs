@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 
 use log::trace;
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 
-use super::{Area, Family, Locator, Module, Patch, Place, Scope, Select, Subtype, Variant};
+use super::{
+    Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+};
 use crate::error::{NameError, NameErrorKind};
 
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
@@ -159,7 +161,57 @@ fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
     }
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn variant(variant: &Variant) -> TokenStream {
-    todo!()
+    let select = select(&variant.select);
+    let locator = match &variant.locator {
+        Locator::Signature {
+            scope,
+            rule,
+            offset,
+            matches,
+            skip_unmatched,
+        } => {
+            let scope = format_ident!("SCOPE_{scope}");
+            let offset = Literal::i64_unsuffixed(*offset);
+            let matches = match matches {
+                Matches::All => quote!(All),
+                Matches::First => quote!(First),
+                Matches::Exactly(n) => {
+                    let n = Literal::usize_unsuffixed(*n);
+                    quote!(Exactly(#n))
+                }
+            };
+            quote! {
+                ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::#scope,
+                    rule: #rule,
+                    offset: #offset,
+                    matches: ::bytra::Matches::#matches,
+                    skip_unmatched: #skip_unmatched,
+                }
+            }
+        }
+        Locator::Address(address) => {
+            let address: Literal = format!("{address:#x}")
+                .parse()
+                .expect("a hex integer is a valid literal");
+            quote!(::bytra::__private::Locator::Address(#address))
+        }
+    };
+    let data = Literal::byte_string(&variant.data);
+    let expect = match &variant.expect {
+        Some(bytes) => {
+            let bytes = Literal::byte_string(bytes);
+            quote!(::core::option::Option::Some(#bytes))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    quote! {
+        ::bytra::__private::Variant {
+            select: #select,
+            locator: #locator,
+            data: #data,
+            expect: #expect,
+        }
+    }
 }

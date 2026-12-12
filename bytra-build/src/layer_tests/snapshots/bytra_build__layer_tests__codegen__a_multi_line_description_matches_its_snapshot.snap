@@ -19,12 +19,16 @@ pub const MULTILINE: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_0,
-                rule: "p0",
-                offset: 0,
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
                 data: b"\x90",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
