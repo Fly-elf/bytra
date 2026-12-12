@@ -89,6 +89,15 @@ impl Patcher {
     /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
     /// empty [`Report`].
     ///
+    /// <div class="warning">
+    ///
+    /// Patching a signed binary invalidates its code signature, and macOS kills an arm64 process
+    /// whose signature is invalid. bytra does not sign: re-sign the result yourself, for instance
+    /// ad hoc with `codesign --force --sign - <path>` or the [`signers`](https://docs.rs/signers)
+    /// crate.
+    ///
+    /// </div>
+    ///
     /// # Errors
     ///
     /// - [`Error::Io`] when a file cannot be read or written: the target when opening it or
