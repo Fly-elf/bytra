@@ -1,8 +1,3 @@
-// Nothing loads rule files yet, so the library never calls the cutting code.
-// Drop both lines below once it does.
-#![cfg_attr(not(test), expect(dead_code, reason = "nothing loads rule files yet"))]
-#![cfg_attr(test, allow(dead_code))]
-
 use std::borrow::Cow;
 use std::ops::Range;
 

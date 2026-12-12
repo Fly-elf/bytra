@@ -299,6 +299,7 @@ mod config {
 }
 
 mod patch {
+    mod files;
     mod model;
     mod set;
 
