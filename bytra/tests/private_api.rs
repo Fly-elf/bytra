@@ -12,6 +12,9 @@ use support::patches::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// Evaluated at compile time: the call must be `const` and accept bytra's own version.
+const _: () = check_version(VERSION);
+
 fn panic_message(call: impl FnOnce()) -> Option<String> {
     let payload = panic::catch_unwind(AssertUnwindSafe(call)).err()?;
     let message = payload.downcast_ref::<String>().cloned().or_else(|| {

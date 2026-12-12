@@ -1,6 +1,10 @@
 //! Where the result goes: in place or to `out`, and what stays untouched.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 use bytra::{Arch, Matches, Patcher};
 
@@ -256,4 +260,112 @@ fn paths_may_be_given_as_str_string_path_or_path_buf() {
         .out(out.to_str().unwrap().to_owned())
         .apply([sig_patch()])
         .unwrap();
+}
+
+const MODES: [u32; 5] = [0o755, 0o644, 0o600, 0o444, 0o555];
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn out_keeps_the_mode_of_the_target_whatever_it_is() {
+    for target_mode in MODES {
+        let sandbox = Sandbox::new();
+        let target = sandbox.file("target", &arm64(&[TEXT]));
+        set_mode(&target, target_mode);
+        let out = sandbox.path("out");
+
+        Patcher::target(&target)
+            .out(&out)
+            .apply([sig_patch()])
+            .unwrap();
+
+        assert_eq!(mode(&out), target_mode, "{target_mode:o}");
+        assert_eq!(mode(&target), target_mode, "{target_mode:o}");
+        assert_eq!(&read(&out)[TEXT..TEXT + 2], DATA, "{target_mode:o}");
+    }
+}
+
+#[test]
+fn out_without_writes_keeps_the_mode_of_the_target_too() {
+    for target_mode in MODES {
+        let sandbox = Sandbox::new();
+        let target = sandbox.file("target", &arm64(&[]));
+        set_mode(&target, target_mode);
+        let out = sandbox.path("out");
+
+        Patcher::target(&target)
+            .out(&out)
+            .skip_unmatched()
+            .apply([sig_patch()])
+            .unwrap();
+
+        assert_eq!(mode(&out), target_mode, "{target_mode:o}");
+    }
+}
+
+#[test]
+fn out_replacing_a_file_takes_the_mode_of_the_target_not_of_the_old_file() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.file("target", &arm64(&[TEXT]));
+    set_mode(&target, 0o755);
+    let out = sandbox.file("out", b"stale");
+    set_mode(&out, 0o600);
+
+    Patcher::target(&target)
+        .out(&out)
+        .apply([sig_patch()])
+        .unwrap();
+
+    assert_eq!(mode(&out), 0o755);
+}
+
+#[test]
+fn a_read_only_output_can_be_replaced_by_a_later_run() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.file("target", &arm64(&[TEXT]));
+    set_mode(&target, 0o444);
+    let out = sandbox.path("out");
+
+    for _ in 0..2 {
+        Patcher::target(&target)
+            .out(&out)
+            .apply([sig_patch()])
+            .unwrap();
+        assert_eq!(mode(&out), 0o444);
+    }
+}
+
+#[test]
+fn in_place_keeps_the_mode_of_the_target() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.file("target", &arm64(&[TEXT]));
+    set_mode(&target, 0o755);
+
+    Patcher::target(&target).apply([sig_patch()]).unwrap();
+
+    assert_eq!(mode(&target), 0o755);
+}
+
+#[test]
+fn a_failed_run_with_a_read_only_target_leaves_no_temporary_file() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.file("target", &arm64(&[TEXT]));
+    set_mode(&target, 0o444);
+    let out = sandbox.path("out");
+    fs::create_dir(&out).unwrap();
+
+    let err = Patcher::target(&target)
+        .out(&out)
+        .apply([sig_patch()])
+        .unwrap_err();
+
+    assert!(matches!(err, bytra::Error::Io { ref path, .. } if *path == out));
+    assert_eq!(sandbox.names(), ["out", "target"]);
+    assert_eq!(mode(&target), 0o444);
 }
