@@ -67,16 +67,8 @@ fn path_value(
     })
 }
 
-fn parse_hex(text: &str, span: Range<usize>) -> Result<Vec<u8>, ConfigError> {
-    let bad_hex = |reason: String| {
-        error_at(
-            span.clone(),
-            ConfigErrorKind::BadHex {
-                key: "data",
-                reason,
-            },
-        )
-    };
+fn parse_hex(text: &str, span: Range<usize>, key: &'static str) -> Result<Vec<u8>, ConfigError> {
+    let bad_hex = |reason: String| error_at(span.clone(), ConfigErrorKind::BadHex { key, reason });
     let mut bytes = Vec::with_capacity(text.len() / 2);
     for token in text.split_whitespace() {
         if let Some(c) = token.chars().find(|c| !c.is_ascii_hexdigit()) {
@@ -97,16 +89,16 @@ fn parse_hex(text: &str, span: Range<usize>) -> Result<Vec<u8>, ConfigError> {
         );
     }
     if bytes.is_empty() {
-        return Err(error_at(span, ConfigErrorKind::Empty("data")));
+        return Err(error_at(span, ConfigErrorKind::Empty(key)));
     }
     Ok(bytes)
 }
 
-fn parse_uint(
+fn uint_number(
     value: &DeValue<'_>,
     span: Range<usize>,
     kind: &'static str,
-) -> Result<Vec<u8>, ConfigError> {
+) -> Result<u64, ConfigError> {
     let max = if kind == "u32" {
         u64::from(u32::MAX)
     } else {
@@ -128,15 +120,35 @@ fn parse_uint(
             .and_then(|digits| u64::from_str_radix(&digits.replace('_', ""), 16).ok()),
         _ => None,
     };
-    let number = number.filter(|&number| number <= max).ok_or_else(invalid)?;
+    number.filter(|&number| number <= max).ok_or_else(invalid)
+}
+
+fn parse_uint(
+    value: &DeValue<'_>,
+    span: Range<usize>,
+    kind: &'static str,
+) -> Result<Vec<u8>, ConfigError> {
+    let number = uint_number(value, span.clone(), kind)?;
     Ok(if kind == "u32" {
         u32::try_from(number)
-            .map_err(|_| invalid())?
+            .map_err(|_| {
+                error_at(
+                    span,
+                    ConfigErrorKind::Uint {
+                        kind,
+                        max: u64::from(u32::MAX),
+                    },
+                )
+            })?
             .to_le_bytes()
             .to_vec()
     } else {
         number.to_le_bytes().to_vec()
     })
+}
+
+pub(super) fn parse_address(value: &DeValue<'_>, span: Range<usize>) -> Result<u64, ConfigError> {
+    uint_number(value, span, "address")
 }
 
 fn hex_pattern(bytes: &[u8]) -> String {
@@ -154,30 +166,32 @@ const SIGNATURE_KINDS: &str = "`hex`, `text`, `regex`, `u32`, `u64`, `rule` or `
 pub(super) fn parse_data_value(
     value: &DeValue<'_>,
     span: Range<usize>,
+    key: &'static str,
 ) -> Result<Value<Vec<u8>>, ConfigError> {
     match value {
         DeValue::String(text) => match text.strip_prefix('@') {
-            Some(path) => path_value(path, span.clone(), span, "data").map(Value::File),
-            None => parse_hex(text, span).map(Value::Inline),
+            Some(path) => path_value(path, span.clone(), span, key).map(Value::File),
+            None => parse_hex(text, span, key).map(Value::Inline),
         },
         DeValue::Table(table) => {
-            let (key, inner) = one_key(table, span.clone(), "data")?;
+            let (kind, inner) = one_key(table, span.clone(), key)?;
             let at = inner.span();
             let inner = inner.get_ref();
-            match key.get_ref().as_ref() {
-                "hex" => parse_hex(string(inner, at.clone(), "data")?, at).map(Value::Inline),
-                "text" => match string(inner, at.clone(), "data")? {
-                    "" => Err(error_at(at, ConfigErrorKind::Empty("data"))),
+            match kind.get_ref().as_ref() {
+                "hex" => parse_hex(string(inner, at.clone(), key)?, at, key).map(Value::Inline),
+                "text" => match string(inner, at.clone(), key)? {
+                    "" => Err(error_at(at, ConfigErrorKind::Empty(key))),
                     text => Ok(Value::Inline(text.as_bytes().to_vec())),
                 },
                 "u32" => parse_uint(inner, at, "u32").map(Value::Inline),
                 "u64" => parse_uint(inner, at, "u64").map(Value::Inline),
-                "file" => path_value(string(inner, at.clone(), "data")?, span, at, "data")
-                    .map(Value::File),
-                _ => Err(unknown_kind(key, "data", DATA_KINDS)),
+                "file" => {
+                    path_value(string(inner, at.clone(), key)?, span, at, key).map(Value::File)
+                }
+                _ => Err(unknown_kind(kind, key, DATA_KINDS)),
             }
         }
-        _ => Err(wrong_type(span, "data", "a string or a one-key table")),
+        _ => Err(wrong_type(span, key, "a string or a one-key table")),
     }
 }
 

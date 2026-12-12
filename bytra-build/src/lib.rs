@@ -43,7 +43,8 @@
 //! skip_unmatched = true                     # a slice with no match is skipped, not an error
 //! ```
 //!
-//! Only `signature` and one of `data` or `asm` are required. The constant is the name in upper
+//! Only `signature` (or [`address`](#patching-at-an-address)) and one of `data` or `asm` are
+//! required. The constant is the name in upper
 //! case with `-` turned into `_`; a name starts with a letter or `_` and holds only letters,
 //! digits, `_` and `-`.
 //!
@@ -140,8 +141,10 @@
 //! | `"@banner.txt"` | the [file](#files), as it is; it must not be empty |
 //! | `{ file = "banner.txt" }` | as `"@banner.txt"` |
 //!
-//! `{ u32 }` and `{ u64 }`, here and in `signature`, take an integer or a `"0x…"` string, with `_`
-//! allowed between digits. TOML integers stop at `0x7fff_ffff_ffff_ffff`: write larger `u64`
+//! `expect` takes the same values, see [Checking the bytes first](#checking-the-bytes-first).
+//!
+//! `{ u32 }` and `{ u64 }`, here and in `signature` and `expect`, take an integer or a `"0x…"`
+//! string, as does `address`, with `_` allowed between digits. TOML integers stop at `0x7fff_ffff_ffff_ffff`: write larger `u64`
 //! values as a string. Negative or too large values are errors.
 //!
 //! `{ text }` adds no NUL: over a C string of the same length the old terminator stays; to shorten
@@ -228,7 +231,7 @@
 //!
 //! ```toml
 //! rules = "rules"                              # signature files: rules/…
-//! data = "data"                                # data and asm files: data/…
+//! data = "data"                                # data, expect and asm files: data/…
 //!
 //! [release-banner]
 //! signature = "@banner.yar::release_banner"    # rule release_banner of rules/banner.yar
@@ -238,7 +241,7 @@
 //! | Setting | Folder of | Default |
 //! |---|---|---|
 //! | `rules` | `signature` files | the patch file's folder |
-//! | `data` | `data` and `asm` files | the patch file's folder |
+//! | `data` | `data`, `expect` and `asm` files | the patch file's folder |
 //!
 //! The folders are relative to the patch file's folder. Files are read when the build script runs,
 //! each once however many patches name it, and cargo reruns the build script when one changes.
@@ -256,6 +259,8 @@
 //! | `"arm64"` | every arm64 slice: arm64, arm64e, arm64e.x1 |
 //! | `"x86_64"` | every x86-64 slice: x86_64, x86_64h |
 //! | `"arm64e"`, `"arm64e.x1"`, `"x86_64h"` | only slices of that subtype |
+//!
+//! `asm` and `address` need an `arch`.
 //!
 //! ## Where to search
 //!
@@ -299,12 +304,72 @@
 //! With `skip_unmatched = true` a slice with no match is skipped instead of failing;
 //! [`bytra::Patcher::skip_unmatched`] does the same for every patch.
 //!
+//! ## Patching at an address
+//!
+//! `address` replaces `signature`: `data` is written at a fixed virtual address, the one a
+//! disassembler shows, with nothing to search for.
+//!
+//! ```toml
+//! [client-limit-arm64]
+//! arch = "arm64"                 # required: one patch per architecture
+//! address = 0x1_0010_0000        # integer or "0x…" string
+//! data = { u32 = 64 }
+//! ```
+//!
+//! | Key | With `address` |
+//! |---|---|
+//! | `arch` | required: the same address is a different place in each slice |
+//! | `signature`, `segment`, `offset`, `matches`, `skip_unmatched` | not allowed: there is nothing to search or count |
+//! | `data` or `asm`, `expect` | as in any patch |
+//!
+//! The address must lie in bytes the file holds: a zero-filled area such as `.bss` is not, and
+//! fails when the patches are applied.
+//!
+//! | Locate with | When |
+//! |---|---|
+//! | `signature` | the app updates: the code is found wherever a new build moves it |
+//! | `address` | one known build, or no pattern identifies the bytes, as for a constant in a data segment |
+//!
+//! An address changes with every build of the target: pair it with
+//! [`expect`](#checking-the-bytes-first), so another build fails instead of being corrupted.
+//!
+//! ## Checking the bytes first
+//!
+//! `expect` is what the patch assumes is there. Every write is checked before anything is written,
+//! at an `address` or at each match plus `offset`.
+//!
+//! ```toml
+//! [client-limit-arm64]
+//! arch = "arm64"
+//! address = 0x1_0010_0000
+//! expect = { u32 = 63 }          # the bytes there now, any form of `data`
+//! data = { u32 = 64 }            # the bytes to write
+//! ```
+//!
+//! | The bytes at the write are | Result |
+//! |---|---|
+//! | `expect` | written |
+//! | already `data` | not written; [`Status::AlreadyApplied`] once every write of the patch is like this |
+//! | anything else | the patch fails with [`PatchErrorKind::ExpectMismatch`] and nothing is written |
+//!
+//! Without `expect` the same bytes are written again and the status stays `Applied`. `expect` may
+//! be longer than `data`, to check the bytes around it. A shorter one leaves part of the write
+//! unchecked, and the build warns:
+//!
+//! ```text
+//! warning: app@0.1.0: patches.toml:10:10: `expect` is 2 bytes, shorter than the 4 bytes written
+//! ```
+//!
+//! [`compile`] prints each warning as `cargo::warning=…`: it does not fail the build.
+//!
 //! # Keys
 //!
 //! | Key | Required | Value | Default |
 //! |---|---|---|---|
-//! | `signature` | yes | hex, `'"text"'`, `'/regex/'`, `"@file.yar"`, `"@file.yar::rule"`, or a table: `hex`, `text`, `regex`, `u32`, `u64`, `rule`, `file` | |
+//! | `signature` | one of `signature`, `address` | hex, `'"text"'`, `'/regex/'`, `"@file.yar"`, `"@file.yar::rule"`, or a table: `hex`, `text`, `regex`, `u32`, `u64`, `rule`, `file` | |
+//! | `address` | one of `signature`, `address` | virtual address: integer or `"0x…"` string; needs `arch`; excludes `signature`, `segment`, `offset`, `matches`, `skip_unmatched` | |
 //! | `data` | one of `data`, `asm` | hex bytes (`"90 90"`), `"@file"`, or a table: `hex`, `text`, `u32`, `u64`, `file` | |
+//! | `expect` | no | as `data`: the bytes that must be at each write before it is made | |
 //! | `asm` | one of `data`, `asm` | assembly source, `"@file.s"` or `{ file }`; needs `arch` | |
 //! | `offset` | no | integer, or string `"0x10"`, `"-0x10"` | `0` |
 //! | `arch` | no | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
@@ -332,6 +397,28 @@
 //! patches.toml:2:8: unknown arch `arm65`
 //! patches.toml:4:8: invalid hex in `data`: `D` has an odd number of hex digits
 //! patches.toml:5:1: unknown key `macthes`
+//! ```
+//!
+//! Mistakes in `address` and `expect` read the same way:
+//!
+//! ```toml
+//! [client-limit]
+//! signature = "3F 00 00 00"
+//! address = 0x100100000
+//! offset = 4
+//! expect = "3F 0"
+//! data = { u32 = 64 }
+//!
+//! [unplaced]
+//! data = "40"
+//! ```
+//!
+//! ```text
+//! patches.toml:5:10: invalid hex in `expect`: `0` has an odd number of hex digits
+//! patches.toml:3:1: `signature` and `address` exclude each other
+//! patches.toml:3:1: `address` needs `arch`
+//! patches.toml:4:1: `address` excludes `offset`
+//! patches.toml:8:2: missing `signature` or `address`
 //! ```
 //!
 //! The files the patches name are read only once the patch file itself is valid. Their problems
@@ -421,6 +508,16 @@
     "/bytra/struct.Patcher.html#method.skip_unmatched"
 )]
 #![doc = concat!(
+    "[`Status::AlreadyApplied`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/enum.Status.html#variant.AlreadyApplied"
+)]
+#![doc = concat!(
+    "[`PatchErrorKind::ExpectMismatch`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/enum.PatchErrorKind.html#variant.ExpectMismatch"
+)]
+#![doc = concat!(
     "[`include_patches!`]: https://docs.rs/bytra/",
     env!("CARGO_PKG_VERSION"),
     "/bytra/macro.include_patches.html"
@@ -442,7 +539,7 @@ mod codegen {
 
     pub(crate) use generate::generate;
     pub(crate) use model::{
-        Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+        Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
     };
 }
 
@@ -451,7 +548,8 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
+        Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned,
+        Value,
     };
     pub(crate) use parse::parse;
 }
@@ -465,7 +563,7 @@ mod patch {
     mod set;
     mod signature;
 
-    pub(crate) use model::{Patch, Scope, Variant};
+    pub(crate) use model::{Locator, Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
 }
 

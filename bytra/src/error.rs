@@ -158,7 +158,8 @@ pub enum PatchErrorKind {
     },
     /// A write would start or end outside its slice.
     ///
-    /// The offset is relative to the match, so a negative one can reach before the slice.
+    /// For a signature the offset is relative to the match, so a negative one can reach before the
+    /// slice. The bytes of an `expect` are bounded the same way.
     #[error("write at {} falls outside the slice", signed_hex(*offset))]
     OutOfBounds {
         /// Absolute file offset where the write would start: the match plus the patch's offset.
@@ -176,6 +177,31 @@ pub enum PatchErrorKind {
         /// File offset where the overlap starts.
         offset: u64,
     },
+    /// The patch's `address` does not fall in the file bytes of any segment of the slice.
+    ///
+    /// Zero-fill areas and segments with no file bytes do not count.
+    #[error("address {address:#x} is not in a segment's file bytes")]
+    Unmapped {
+        /// The virtual address as the patch names it.
+        address: u64,
+    },
+    /// The bytes at a write differ from its `expect` and are not already the new content.
+    ///
+    /// Checked before every write of a patch that sets `expect`, so a changed binary is left
+    /// untouched. The message shows at most 16 bytes of each side; the fields hold them all.
+    #[error(
+        "expected `{}` at {offset:#x}, found `{}`",
+        byte_text(expected),
+        byte_text(found)
+    )]
+    ExpectMismatch {
+        /// File offset where the write would start.
+        offset: u64,
+        /// The bytes the patch expects there.
+        expected: &'static [u8],
+        /// The bytes found there: as many as `expected` holds.
+        found: Vec<u8>,
+    },
 }
 
 fn expected_count(expected: &Matches) -> String {
@@ -183,6 +209,20 @@ fn expected_count(expected: &Matches) -> String {
         Matches::All | Matches::First => "at least 1".to_owned(),
         Matches::Exactly(n) => n.to_string(),
     }
+}
+
+fn byte_text(bytes: &[u8]) -> String {
+    const SHOWN: usize = 16;
+    let mut text = bytes
+        .iter()
+        .take(SHOWN)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if bytes.len() > SHOWN {
+        text.push_str(" …");
+    }
+    text
 }
 
 fn signed_hex(value: i64) -> String {

@@ -1,0 +1,35 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: src
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    #[allow(dead_code)]
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+}
+#[allow(dead_code)]
+pub const GUARDED: &::bytra::Patch = &::bytra::__private::leaf(
+    "guarded",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::Arm64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 8,
+                    matches: ::bytra::Matches::First,
+                    skip_unmatched: false,
+                },
+                data: b"AB",
+                expect: ::core::option::Option::Some(b"AC"),
+            },
+        ]
+    },
+);

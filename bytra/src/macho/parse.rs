@@ -17,8 +17,14 @@ pub(crate) struct Slice {
     segments: Vec<Segment>,
 }
 
+pub(crate) struct Mapped {
+    pub(crate) offset: usize,
+    pub(crate) segment: Range<usize>,
+}
+
 struct Segment {
     name: String,
+    vmaddr: u64,
     range: Range<usize>,
     sections: Vec<Section>,
 }
@@ -141,6 +147,7 @@ fn segments(data: &[u8], base: usize) -> Result<Vec<Segment>, Malformed> {
         }
         segments.push(Segment {
             name,
+            vmaddr: segment.vmaddr(endian),
             range,
             sections,
         });
@@ -170,6 +177,17 @@ impl Slice {
             range,
             segments: Vec::new(),
         }
+    }
+
+    // Only file bytes count: a stored range is `filesize` long, so zerofill tails never map.
+    pub(crate) fn map(&self, address: u64) -> Option<Mapped> {
+        self.segments.iter().find_map(|segment| {
+            let delta = usize::try_from(address.checked_sub(segment.vmaddr)?).ok()?;
+            (delta < segment.range.len()).then(|| Mapped {
+                offset: segment.range.start + delta,
+                segment: segment.range.clone(),
+            })
+        })
     }
 
     pub(crate) fn segment(&self, name: &str) -> Option<Range<usize>> {

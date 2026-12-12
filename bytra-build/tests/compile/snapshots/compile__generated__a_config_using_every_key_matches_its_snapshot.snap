@@ -62,12 +62,16 @@ pub const WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_0,
-                rule: "p0",
-                offset: 0,
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
                 data: b"\x01\x02",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -80,12 +84,18 @@ pub const ARM64_TEXT: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_1,
-                rule: "p0",
-                offset: -4,
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::Arm64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_1,
+                    rule: "p0",
+                    offset: -4,
+                    matches: ::bytra::Matches::Exactly(1),
+                    skip_unmatched: false,
+                },
                 data: b"`\x0C\x80R",
-                matches: ::bytra::Matches::Exactly(1),
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -96,12 +106,18 @@ pub const X86_SEGMENTS: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_2,
-                rule: "p0",
-                offset: 16,
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::X86_64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_2,
+                    rule: "p0",
+                    offset: 16,
+                    matches: ::bytra::Matches::First,
+                    skip_unmatched: true,
+                },
                 data: b"c",
-                matches: ::bytra::Matches::First,
-                skip_unmatched: true,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -112,12 +128,16 @@ pub const ARM64E_REGEX: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_3,
-                rule: "p0",
-                offset: 0,
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_3,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
                 data: b"99",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -128,12 +148,16 @@ pub const X1: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_4,
-                rule: "p0",
-                offset: 0,
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64eX1),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_4,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
                 data: b"3",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -144,12 +168,16 @@ pub const HASWELL: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_5,
-                rule: "p0",
-                offset: 2,
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::X86_64h),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_5,
+                    rule: "p0",
+                    offset: 2,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
                 data: b"f",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -160,12 +188,16 @@ pub const SHARES_WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_0,
-                rule: "p1",
-                offset: 0,
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p1",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
                 data: b"\0",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },

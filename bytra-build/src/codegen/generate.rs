@@ -4,7 +4,9 @@ use log::trace;
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 
-use super::{Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant};
+use super::{
+    Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+};
 use crate::error::{NameError, NameErrorKind};
 
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
@@ -18,7 +20,9 @@ pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<Nam
         .map(|(patch, ident)| patch_item(patch, ident));
 
     for variant in module.patches.iter().flat_map(|patch| &patch.variants) {
-        trace!("generating rule {}", variant.rule);
+        if let Locator::Signature { rule, .. } = &variant.locator {
+            trace!("generating rule {rule}");
+        }
     }
     let tokens = quote! {
         const _: () = ::bytra::__private::check_version(#version);
@@ -158,27 +162,56 @@ fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
 }
 
 fn variant(variant: &Variant) -> TokenStream {
-    let scope = format_ident!("SCOPE_{}", variant.scope);
-    let rule = &variant.rule;
-    let offset = Literal::i64_unsuffixed(variant.offset);
-    let data = Literal::byte_string(&variant.data);
-    let matches = match variant.matches {
-        Matches::All => quote!(All),
-        Matches::First => quote!(First),
-        Matches::Exactly(n) => {
-            let n = Literal::usize_unsuffixed(n);
-            quote!(Exactly(#n))
+    let select = select(&variant.select);
+    let locator = match &variant.locator {
+        Locator::Signature {
+            scope,
+            rule,
+            offset,
+            matches,
+            skip_unmatched,
+        } => {
+            let scope = format_ident!("SCOPE_{scope}");
+            let offset = Literal::i64_unsuffixed(*offset);
+            let matches = match matches {
+                Matches::All => quote!(All),
+                Matches::First => quote!(First),
+                Matches::Exactly(n) => {
+                    let n = Literal::usize_unsuffixed(*n);
+                    quote!(Exactly(#n))
+                }
+            };
+            quote! {
+                ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::#scope,
+                    rule: #rule,
+                    offset: #offset,
+                    matches: ::bytra::Matches::#matches,
+                    skip_unmatched: #skip_unmatched,
+                }
+            }
+        }
+        Locator::Address(address) => {
+            let address: Literal = format!("{address:#x}")
+                .parse()
+                .expect("a hex integer is a valid literal");
+            quote!(::bytra::__private::Locator::Address(#address))
         }
     };
-    let skip = variant.skip_unmatched;
+    let data = Literal::byte_string(&variant.data);
+    let expect = match &variant.expect {
+        Some(bytes) => {
+            let bytes = Literal::byte_string(bytes);
+            quote!(::core::option::Option::Some(#bytes))
+        }
+        None => quote!(::core::option::Option::None),
+    };
     quote! {
         ::bytra::__private::Variant {
-            scope: &__scopes::#scope,
-            rule: #rule,
-            offset: #offset,
+            select: #select,
+            locator: #locator,
             data: #data,
-            matches: ::bytra::Matches::#matches,
-            skip_unmatched: #skip,
+            expect: #expect,
         }
     }
 }

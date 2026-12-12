@@ -2,7 +2,7 @@ use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::ToTokens;
 
 use crate::codegen::{
-    Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant, generate,
+    Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant, generate,
 };
 use crate::error::{NameError, NameErrorKind};
 
@@ -27,6 +27,11 @@ fn squeezed(src: &str) -> String {
         .replace(",)", ")")
 }
 
+/// `src` with the `Option` path spelled out or not: `None` and `Some(…)` read the same.
+fn bare(src: &str) -> String {
+    src.replace("::core::option::Option::", "")
+}
+
 fn area_tokens(area: Area) -> String {
     let module = one(
         patch("p", None, vec![variant(0, &[0x90])]),
@@ -39,15 +44,47 @@ fn any_scope() -> Scope {
     scope(Select::Any, Area::Whole, "scope_0.yarac")
 }
 
+fn signature(scope: usize, rule: &str, offset: i64, matches: Matches, skip: bool) -> Locator {
+    Locator::Signature {
+        scope,
+        rule: rule.to_owned(),
+        offset,
+        matches,
+        skip_unmatched: skip,
+    }
+}
+
 fn variant(scope: usize, data: &[u8]) -> Variant {
     Variant {
-        scope,
-        rule: "p0".to_owned(),
-        offset: 0,
+        select: Select::Any,
+        locator: signature(scope, "p0", 0, Matches::All, false),
         data: data.to_vec(),
-        matches: Matches::All,
-        skip_unmatched: false,
+        expect: None,
     }
+}
+
+fn address_variant(select: Select, address: u64, data: &[u8]) -> Variant {
+    Variant {
+        select,
+        locator: Locator::Address(address),
+        data: data.to_vec(),
+        expect: None,
+    }
+}
+
+fn address_module(variants: Vec<Variant>) -> Module {
+    Module {
+        scopes: vec![],
+        patches: vec![patch("at_address", None, variants)],
+    }
+}
+
+fn int_literals(src: &str) -> Vec<u64> {
+    literals(src)
+        .iter()
+        .filter_map(|literal| syn::parse_str::<syn::LitInt>(&literal.to_string()).ok())
+        .filter_map(|literal| literal.base10_parse::<u64>().ok())
+        .collect()
 }
 
 fn patch(name: &str, description: Option<&str>, variants: Vec<Variant>) -> Patch {
@@ -177,24 +214,20 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
                 name: "retry_limit".to_owned(),
                 description: Some("Raise the retry limit from 3 to 10.".to_owned()),
                 variants: vec![Variant {
-                    scope: 0,
-                    rule: "p0".to_owned(),
-                    offset: 0,
+                    select: Select::Family(Family::Arm64),
+                    locator: signature(0, "p0", 0, Matches::Exactly(1), false),
                     data: vec![0x40, 0x01, 0x80, 0x52],
-                    matches: Matches::Exactly(1),
-                    skip_unmatched: false,
+                    expect: None,
                 }],
             },
             Patch {
                 name: "banner".to_owned(),
                 description: None,
                 variants: vec![Variant {
-                    scope: 1,
-                    rule: "p0".to_owned(),
-                    offset: 0,
+                    select: Select::Any,
+                    locator: signature(1, "p0", 0, Matches::All, true),
                     data: b"Registered\0".to_vec(),
-                    matches: Matches::All,
-                    skip_unmatched: true,
+                    expect: None,
                 }],
             },
         ],
@@ -204,20 +237,29 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
 
 #[test]
 fn every_select_maps_to_its_runtime_form() {
-    let selects = [
-        Select::Any,
-        Select::Family(Family::Arm64),
-        Select::Family(Family::X86_64),
-        Select::Subtype(Subtype::Arm64e),
-        Select::Subtype(Subtype::Arm64eX1),
-        Select::Subtype(Subtype::X86_64h),
-    ];
-    let scopes: Vec<Scope> = selects
+    fn selects() -> [Select; 6] {
+        [
+            Select::Any,
+            Select::Family(Family::Arm64),
+            Select::Family(Family::X86_64),
+            Select::Subtype(Subtype::Arm64e),
+            Select::Subtype(Subtype::Arm64eX1),
+            Select::Subtype(Subtype::X86_64h),
+        ]
+    }
+    let scopes: Vec<Scope> = selects()
         .into_iter()
         .enumerate()
         .map(|(n, select)| scope(select, Area::Whole, &format!("scope_{n}.yarac")))
         .collect();
-    let variants = (0..scopes.len()).map(|n| variant(n, &[0x90])).collect();
+    let variants = selects()
+        .into_iter()
+        .enumerate()
+        .map(|(n, select)| Variant {
+            select,
+            ..variant(n, &[0x90])
+        })
+        .collect();
     let src = source(&one(patch("all_selects", None, variants), scopes));
     insta::assert_snapshot!(src);
 }
@@ -319,15 +361,15 @@ fn place_names_are_emitted_as_string_literals_whatever_their_characters() {
 #[test]
 fn every_matches_and_skip_combination_matches_its_snapshot() {
     let mut variants = Vec::new();
-    for matches in [Matches::All, Matches::First, Matches::Exactly(3)] {
+    for kind in 0..3 {
         for skip_unmatched in [false, true] {
+            let matches = match kind {
+                0 => Matches::All,
+                1 => Matches::First,
+                _ => Matches::Exactly(3),
+            };
             variants.push(Variant {
-                matches: match matches {
-                    Matches::All => Matches::All,
-                    Matches::First => Matches::First,
-                    Matches::Exactly(n) => Matches::Exactly(n),
-                },
-                skip_unmatched,
+                locator: signature(0, "p0", 0, matches, skip_unmatched),
                 ..variant(0, &[0x90])
             });
         }
@@ -341,7 +383,7 @@ fn offsets_are_unsuffixed_literals_negative_ones_included() {
     let variants = [-16, 0, 7]
         .into_iter()
         .map(|offset| Variant {
-            offset,
+            locator: signature(0, "p0", offset, Matches::All, false),
             ..variant(0, &[0x90])
         })
         .collect();
@@ -356,7 +398,7 @@ fn offsets_are_unsuffixed_literals_negative_ones_included() {
 #[test]
 fn an_exact_match_count_is_an_unsuffixed_literal() {
     let variant = Variant {
-        matches: Matches::Exactly(12),
+        locator: signature(0, "p0", 0, Matches::Exactly(12), false),
         ..variant(0, &[0x90])
     };
     let src = source(&one(patch("exact", None, vec![variant]), vec![any_scope()]));
@@ -519,15 +561,13 @@ fn a_patch_with_several_variants_matches_its_snapshot() {
     ];
     let variants = vec![
         Variant {
-            rule: "p0".to_owned(),
-            offset: 4,
-            matches: Matches::First,
+            select: Select::Subtype(Subtype::Arm64e),
+            locator: signature(0, "p0", 4, Matches::First, false),
             ..variant(0, &[0x1f, 0x20, 0x03, 0xd5])
         },
         Variant {
-            rule: "p0".to_owned(),
-            offset: -2,
-            skip_unmatched: true,
+            select: Select::Family(Family::X86_64),
+            locator: signature(1, "p0", -2, Matches::All, true),
             ..variant(1, &[0x90, 0x90])
         },
     ];
@@ -538,7 +578,7 @@ fn a_patch_with_several_variants_matches_its_snapshot() {
 #[test]
 fn the_variant_rule_is_passed_through() {
     let variant = Variant {
-        rule: "p41".to_owned(),
+        locator: signature(0, "p41", 0, Matches::All, false),
         ..variant(0, &[0x90])
     };
     let src = source(&one(patch("ruled", None, vec![variant]), vec![any_scope()]));
@@ -751,4 +791,272 @@ fn name_error_texts_name_the_offending_patch_names() {
         texts[1].contains("a_b") && texts[1].contains("a-b"),
         "{texts:?}"
     );
+}
+
+#[test]
+fn every_variant_select_maps_to_its_runtime_form() {
+    let cases = [
+        (Select::Any, "Select::Any"),
+        (
+            Select::Family(Family::Arm64),
+            "Select::Family(::bytra::__private::Family::Arm64)",
+        ),
+        (
+            Select::Family(Family::X86_64),
+            "Select::Family(::bytra::__private::Family::X86_64)",
+        ),
+        (
+            Select::Subtype(Subtype::Arm64e),
+            "Select::Exact(::bytra::Arch::Arm64e)",
+        ),
+        (
+            Select::Subtype(Subtype::Arm64eX1),
+            "Select::Exact(::bytra::Arch::Arm64eX1)",
+        ),
+        (
+            Select::Subtype(Subtype::X86_64h),
+            "Select::Exact(::bytra::Arch::X86_64h)",
+        ),
+    ];
+    for (select, runtime) in cases {
+        let src = source(&address_module(vec![address_variant(select, 0x4000, &[1])]));
+        let expected = format!("select:::bytra::__private::{runtime}");
+        assert!(squeezed(&src).contains(&expected), "{runtime}\n{src}");
+    }
+}
+
+#[test]
+fn an_address_variant_becomes_a_locator_address_with_a_hex_literal() {
+    let src = source(&address_module(vec![address_variant(
+        Select::Family(Family::Arm64),
+        0x1_0010_0000,
+        &[0x40, 0, 0, 0],
+    )]));
+
+    assert!(
+        squeezed(&src).contains("locator:::bytra::__private::Locator::Address(0x"),
+        "{src}"
+    );
+    assert!(int_literals(&src).contains(&0x1_0010_0000), "{src}");
+}
+
+#[test]
+fn an_address_survives_whatever_its_value() {
+    for address in [0, 1, 0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, u64::MAX] {
+        let src = source(&address_module(vec![address_variant(
+            Select::Any,
+            address,
+            &[0x90],
+        )]));
+        assert!(int_literals(&src).contains(&address), "{address:#x}\n{src}");
+        assert!(src.contains("Locator::Address(0x"), "{address:#x}\n{src}");
+    }
+}
+
+#[test]
+fn an_address_variant_carries_no_scope_rule_or_signature_options() {
+    let src = source(&address_module(vec![address_variant(
+        Select::Any,
+        0x4000,
+        &[0x90],
+    )]));
+
+    for forbidden in [
+        "scope:",
+        "rule:",
+        "offset:",
+        "matches:",
+        "skip_unmatched",
+        "__scopes::",
+        "Locator::Signature",
+    ] {
+        assert!(!src.contains(forbidden), "{forbidden}\n{src}");
+    }
+}
+
+#[test]
+fn an_address_only_module_has_no_scope_statics() {
+    let src = source(&address_module(vec![address_variant(
+        Select::Any,
+        0x4000,
+        &[0x90],
+    )]));
+
+    assert!(!src.contains("static"), "{src}");
+    assert!(!src.contains("include_bytes!"), "{src}");
+}
+
+#[test]
+fn signature_and_address_variants_of_one_patch_each_keep_their_locator() {
+    let variants = vec![
+        Variant {
+            select: Select::Family(Family::Arm64),
+            ..variant(0, &[1])
+        },
+        address_variant(Select::Family(Family::X86_64), 0x2000, &[2]),
+    ];
+    let module = one(patch("mixed", None, variants), vec![any_scope()]);
+    let src = source(&module);
+
+    let signature = src.find("Locator::Signature").expect("a signature");
+    let address = src.find("Locator::Address").expect("an address");
+    assert!(signature < address, "{src}");
+    assert_eq!(src.matches("Locator::").count(), 2, "{src}");
+}
+
+#[test]
+fn a_variant_without_expect_emits_none() {
+    let src = bare(&source(&one(simple("plain"), vec![any_scope()])));
+
+    assert!(src.contains("expect: None,"), "{src}");
+    assert!(!src.contains("Some("), "{src}");
+}
+
+#[test]
+fn a_variant_with_expect_emits_a_some_byte_string() {
+    let variant = Variant {
+        expect: Some(vec![0x3f, 0, 0, 0]),
+        ..variant(0, &[0x40, 0, 0, 0])
+    };
+    let src = source(&one(
+        patch("guarded", None, vec![variant]),
+        vec![any_scope()],
+    ));
+
+    assert!(squeezed(&bare(&src)).contains("expect:Some(b"), "{src}");
+    assert_eq!(
+        byte_literals(&src),
+        vec![vec![0x40, 0, 0, 0], vec![0x3f, 0, 0, 0]],
+        "{src}"
+    );
+}
+
+#[test]
+fn expect_survives_as_a_byte_string_whatever_its_bytes() {
+    let expect: Vec<u8> = vec![0x00, 0x0a, 0x0d, 0x22, 0x27, 0x5c, 0x7f, 0x80, 0xff, b'A'];
+    let variant = Variant {
+        expect: Some(expect.clone()),
+        ..variant(0, &[0x90])
+    };
+    let src = source(&one(
+        patch("tricky", None, vec![variant]),
+        vec![any_scope()],
+    ));
+
+    assert!(byte_literals(&src).contains(&expect), "{src}");
+}
+
+#[test]
+fn a_long_expect_blob_survives_whole() {
+    let expect: Vec<u8> = (0..=255).collect();
+    let variant = Variant {
+        expect: Some(expect.clone()),
+        ..variant(0, &[0x90])
+    };
+    let src = source(&one(patch("blob", None, vec![variant]), vec![any_scope()]));
+
+    assert!(byte_literals(&src).contains(&expect), "{src}");
+}
+
+#[test]
+fn expect_can_be_longer_or_shorter_than_the_data() {
+    for expect in [vec![1], vec![1, 2, 3, 4, 5, 6]] {
+        let variant = Variant {
+            expect: Some(expect.clone()),
+            ..variant(0, &[1, 2, 3, 4])
+        };
+        let src = source(&one(patch("sized", None, vec![variant]), vec![any_scope()]));
+        assert!(byte_literals(&src).contains(&expect), "{src}");
+    }
+}
+
+#[test]
+fn an_address_variant_with_expect_emits_both_byte_strings() {
+    let variant = Variant {
+        expect: Some(vec![0x3f, 0, 0, 0]),
+        ..address_variant(Select::Any, 0x4000, &[0x40, 0, 0, 0])
+    };
+    let src = source(&address_module(vec![variant]));
+
+    assert_eq!(
+        byte_literals(&src),
+        vec![vec![0x40, 0, 0, 0], vec![0x3f, 0, 0, 0]],
+        "{src}"
+    );
+}
+
+#[test]
+fn variants_of_a_patch_come_out_in_input_order_with_their_locators() {
+    let variants = vec![
+        address_variant(Select::Any, 0x1000, &[1]),
+        address_variant(Select::Any, 0x2000, &[2]),
+        address_variant(Select::Any, 0x3000, &[3]),
+    ];
+    let src = source(&address_module(variants));
+
+    let addresses: Vec<u64> = int_literals(&src)
+        .into_iter()
+        .filter(|n| [0x1000, 0x2000, 0x3000].contains(n))
+        .collect();
+    assert_eq!(addresses, [0x1000, 0x2000, 0x3000], "{src}");
+}
+
+#[test]
+fn address_variants_use_only_fully_qualified_paths() {
+    let variant = Variant {
+        expect: Some(vec![1]),
+        ..address_variant(Select::Subtype(Subtype::Arm64e), 0x4000, &[2])
+    };
+    let src = source(&address_module(vec![variant]));
+
+    assert!(
+        !src.lines()
+            .any(|line| line.trim_start().starts_with("use ")),
+        "{src}"
+    );
+    for (at, _) in src.match_indices("bytra::") {
+        assert!(
+            src[..at].ends_with("::"),
+            "unqualified path at {at}:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn an_address_patch_matches_its_snapshot() {
+    let variants = vec![
+        Variant {
+            expect: Some(vec![0x3f, 0x01, 0x80, 0x52]),
+            ..address_variant(
+                Select::Family(Family::Arm64),
+                0x4000,
+                &[0x40, 0x01, 0x80, 0x52],
+            )
+        },
+        address_variant(
+            Select::Family(Family::X86_64),
+            0x4000,
+            &[0x40, 0x01, 0x80, 0x52],
+        ),
+    ];
+    let module = Module {
+        scopes: vec![],
+        patches: vec![patch("client_limit", Some("Raise the limit."), variants)],
+    };
+    insta::assert_snapshot!(source(&module));
+}
+
+#[test]
+fn a_signature_variant_with_expect_matches_its_snapshot() {
+    let variant = Variant {
+        select: Select::Family(Family::Arm64),
+        locator: signature(0, "p0", 8, Matches::First, false),
+        data: b"AB".to_vec(),
+        expect: Some(b"AC".to_vec()),
+    };
+    let src = source(&one(
+        patch("guarded", None, vec![variant]),
+        vec![any_scope()],
+    ));
+    insta::assert_snapshot!(src);
 }

@@ -9,9 +9,9 @@ use std::{
 
 use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
 use patches::{
-    GREETING, LEGACY_BANNER, MORE_RETRIES_ARM64, MORE_RETRIES_X86_64, NO_UPDATE_CHECK_ARM64,
-    NO_UPDATE_CHECK_X86_64, PROTOCOL_MAGIC, RELEASE_BANNER, TRIAL_DAYS_ARM64, TRIAL_DAYS_X86_64,
-    UPDATE_SERVER,
+    CLIENT_LIMIT_ARM64, CLIENT_LIMIT_X86_64, GREETING, LEGACY_BANNER, MORE_RETRIES_ARM64,
+    MORE_RETRIES_X86_64, NO_UPDATE_CHECK_ARM64, NO_UPDATE_CHECK_X86_64, PROTOCOL_MAGIC,
+    RELEASE_BANNER, TRIAL_DAYS_ARM64, TRIAL_DAYS_X86_64, UPDATE_SERVER,
 };
 use tempfile::TempDir;
 
@@ -22,22 +22,28 @@ mod patches {
 const ORIGINAL_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
-    "protocol magic: 0xac3e0002\n",
+    "protocol magic: 0xac3e0002\nmax_clients=63\n",
 );
 const PATCHED_OUTPUT: &str = concat!(
     "Hello from bytra!\nretries: 10\nupdate check: off\ntrial days: 7\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
-    "protocol magic: 0xac3e0002\n",
+    "protocol magic: 0xac3e0002\nmax_clients=63\n",
 );
 const TRIAL_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 30\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
-    "protocol magic: 0xac3e0002\n",
+    "protocol magic: 0xac3e0002\nmax_clients=63\n",
 );
 const TYPED_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
     "update server: mirror.demo.internal\nbanner: demo-app 2.0 (patched)\n",
-    "protocol magic: 0xac3e0003\n",
+    "protocol magic: 0xac3e0003\nmax_clients=63\n",
+);
+
+const LIMIT_OUTPUT: &str = concat!(
+    "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
+    "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
+    "protocol magic: 0xac3e0002\nmax_clients=64\n",
 );
 
 /// A copy of a demo binary `build.rs` wrote to `OUT_DIR`, in its own temp dir.
@@ -205,6 +211,41 @@ fn the_typed_value_patches_rewrite_the_strings_and_the_constant_in_each_slice() 
     resign(&demo.path);
     assert_runs(&demo.path, "arm64", TYPED_OUTPUT);
     assert_runs(&demo.path, "x86_64", TYPED_OUTPUT);
+}
+
+#[test]
+fn the_address_patches_raise_the_client_limit_and_are_then_already_applied() {
+    let demo = Demo::copy("demo");
+    let limits = [CLIENT_LIMIT_ARM64, CLIENT_LIMIT_X86_64];
+
+    let first = Patcher::target(&demo.path)
+        .apply(limits)
+        .expect("apply the address patches");
+    assert_eq!(
+        entries(&first),
+        [
+            ("client_limit_arm64", Arch::Arm64, applied()),
+            ("client_limit_x86_64", Arch::X86_64, applied()),
+        ]
+    );
+    let patched = fs::read(&demo.path).unwrap();
+    assert_ne!(patched, demo.original);
+
+    let second = Patcher::target(&demo.path)
+        .apply(limits)
+        .expect("apply the address patches again");
+    assert_eq!(
+        entries(&second),
+        [
+            ("client_limit_arm64", Arch::Arm64, Status::AlreadyApplied),
+            ("client_limit_x86_64", Arch::X86_64, Status::AlreadyApplied),
+        ]
+    );
+    assert_eq!(fs::read(&demo.path).unwrap(), patched);
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "arm64", LIMIT_OUTPUT);
+    assert_runs(&demo.path, "x86_64", LIMIT_OUTPUT);
 }
 
 #[test]

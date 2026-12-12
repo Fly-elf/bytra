@@ -99,6 +99,9 @@ impl Patcher {
     /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
     /// empty [`Report`].
     ///
+    /// Applying patches to a file they already patched is safe for a patch that sets `expect`: it
+    /// reports [`Status::AlreadyApplied`](crate::Status::AlreadyApplied) and writes nothing.
+    ///
     /// Logs one `info` line per call, even when it then fails; see the [crate docs](crate#logging).
     ///
     /// <div class="warning">
@@ -183,9 +186,13 @@ impl Patcher {
             reason: macho_error.0,
         })?;
 
-        let resolved = resolve(&unique, &slices, self.skip_unmatched, |scope, indices| {
-            scan_scope(&map, &slices, scope, indices)
-        })
+        let resolved = resolve(
+            &unique,
+            &slices,
+            &map,
+            self.skip_unmatched,
+            |scope, indices| scan_scope(&map, &slices, scope, indices),
+        )
         .inspect_err(|errors| debug!("apply failed: {} patch errors", errors.len()))
         .map_err(Error::Patches)?;
         let entries = resolved.report.entries();

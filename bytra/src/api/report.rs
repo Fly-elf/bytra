@@ -3,7 +3,8 @@ use crate::macho::Arch;
 /// What [`Patcher::apply`](crate::Patcher::apply) did: one [`Entry`] per patch and selected slice.
 ///
 /// With [`skip_unmatched`](crate::Patcher::skip_unmatched), a signature that no longer matches
-/// shows up here only, as [`Status::Skipped`].
+/// shows up here only, as [`Status::Skipped`]. Applying a patch that sets `expect` a second time
+/// shows [`Status::AlreadyApplied`].
 ///
 /// # Examples
 ///
@@ -45,17 +46,19 @@ pub struct Entry {
     pub patch: &'static str,
     /// The slice's architecture.
     pub arch: Arch,
-    /// Whether the patch was written to the slice or skipped.
+    /// Whether the patch was written to the slice, skipped or found already applied.
     pub status: Status,
 }
 
-/// Whether a patch was written to a slice or skipped.
+/// Whether a patch was written to a slice, skipped or found already applied.
 ///
 /// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Status {
     /// The patch was written at every match it selects.
+    ///
+    /// With `expect`, a write already holding the content is not counted.
     Applied {
         /// How many matches were written: 1 for [`Matches::First`](crate::Matches::First).
         matches: usize,
@@ -64,4 +67,9 @@ pub enum Status {
     /// [`Patcher::skip_unmatched`](crate::Patcher::skip_unmatched) or by the patch itself; nothing
     /// was written.
     Skipped,
+    /// Every write already holds the patch's content; nothing was written.
+    ///
+    /// Detected only for patches that set `expect`, so applying one twice reports this the
+    /// second time.
+    AlreadyApplied,
 }

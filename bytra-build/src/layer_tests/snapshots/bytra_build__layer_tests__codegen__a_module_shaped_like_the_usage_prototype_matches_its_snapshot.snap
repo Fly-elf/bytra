@@ -26,12 +26,18 @@ pub const RETRY_LIMIT: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_0,
-                rule: "p0",
-                offset: 0,
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::Arm64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::Exactly(1),
+                    skip_unmatched: false,
+                },
                 data: b"@\x01\x80R",
-                matches: ::bytra::Matches::Exactly(1),
-                skip_unmatched: false,
+                expect: ::core::option::Option::None,
             },
         ]
     },
@@ -42,12 +48,16 @@ pub const BANNER: &::bytra::Patch = &::bytra::__private::leaf(
     const {
         &[
             ::bytra::__private::Variant {
-                scope: &__scopes::SCOPE_1,
-                rule: "p0",
-                offset: 0,
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_1,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: true,
+                },
                 data: b"Registered\0",
-                matches: ::bytra::Matches::All,
-                skip_unmatched: true,
+                expect: ::core::option::Option::None,
             },
         ]
     },

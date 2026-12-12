@@ -90,6 +90,7 @@ impl Section {
 
 struct Segment {
     name: &'static str,
+    vm: Option<(u64, u64)>,
     fileoff: u64,
     filesize: u64,
     sections: Vec<Section>,
@@ -125,15 +126,40 @@ impl Thin64 {
         self
     }
 
+    /// A segment mapped at `0x1_0000_0000 + fileoff`, `max(filesize, 0x1000)` bytes of address space.
     pub fn segment(
+        self,
+        name: &'static str,
+        fileoff: u64,
+        filesize: u64,
+        sections: Vec<Section>,
+    ) -> Self {
+        self.push_segment(name, None, fileoff, filesize, sections)
+    }
+
+    /// A segment with its own `vmaddr` and `vmsize`: `vmsize > filesize` leaves a zerofill tail without
+    /// file bytes.
+    pub fn segment_vm(
+        self,
+        name: &'static str,
+        vm: (u64, u64),
+        file: (u64, u64),
+        sections: Vec<Section>,
+    ) -> Self {
+        self.push_segment(name, Some(vm), file.0, file.1, sections)
+    }
+
+    fn push_segment(
         mut self,
         name: &'static str,
+        vm: Option<(u64, u64)>,
         fileoff: u64,
         filesize: u64,
         sections: Vec<Section>,
     ) -> Self {
         self.commands.push(Command::Segment(Segment {
             name,
+            vm,
             fileoff,
             filesize,
             sections,
@@ -248,8 +274,12 @@ impl Encoder {
     }
 
     fn segment(&mut self, segment: &Segment) {
-        let vmaddr = VM_BASE.wrapping_add(segment.fileoff);
-        let vmsize = segment.filesize.max(0x1000);
+        let (vmaddr, vmsize) = segment.vm.unwrap_or_else(|| {
+            (
+                VM_BASE.wrapping_add(segment.fileoff),
+                segment.filesize.max(0x1000),
+            )
+        });
         let cmdsize = SEGMENT_64_LEN + SECTION_64_LEN * segment.sections.len();
         self.u32(LC_SEGMENT_64);
         self.u32(u32::try_from(cmdsize).unwrap());

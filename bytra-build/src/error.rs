@@ -51,8 +51,6 @@ pub(crate) enum ConfigErrorKind {
         key: &'static str,
         expected: &'static str,
     },
-    #[error("missing `{0}`")]
-    MissingKey(&'static str),
     #[error("missing `data` or `asm`")]
     MissingContent,
     #[error("`data` and `asm` exclude each other")]
@@ -87,6 +85,14 @@ pub(crate) enum ConfigErrorKind {
     Uint { kind: &'static str, max: u64 },
     #[error("`{0}` names no file")]
     EmptyPath(&'static str),
+    #[error("`signature` and `address` exclude each other")]
+    LocatorConflict,
+    #[error("missing `signature` or `address`")]
+    MissingLocator,
+    #[error("`address` needs `arch`")]
+    AddressNeedsArch,
+    #[error("`address` excludes `{0}`")]
+    AddressExcludes(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
