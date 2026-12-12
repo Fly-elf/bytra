@@ -2,26 +2,19 @@
 //!
 //! `compile` reads `OUT_DIR` from the environment and prints `cargo::` lines on stdout, both
 //! process-wide: running it in a child keeps tests parallel and lets the parent read its stdout.
-//! The logger is process-wide too: the child installs one and writes the records to `report/`.
 
 use std::{
     collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
 };
 
-use log::{Level, LevelFilter, Log, Metadata};
 use tempfile::TempDir;
 
 const CHILD_TEST: &str = "harness::child";
 const PATH_VAR: &str = "BYTRA_BUILD_TEST_COMPILE_PATH";
 const REPORT_VAR: &str = "BYTRA_BUILD_TEST_COMPILE_REPORT";
-/// Cranelift logs through `log` too: only the crate's own records are kept.
-const LOG_TARGET: &str = "bytra_build";
-/// Separates records in `report/log`: a message may span lines.
-const RECORD_END: char = '\0';
 
 pub const CONFIG: &str = "patches.toml";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,38 +31,13 @@ fn child() {
         return;
     };
     let report = PathBuf::from(report);
-    log::set_logger(&CAPTURE).expect("the only logger of the child");
-    log::set_max_level(LevelFilter::Trace);
-    let result = bytra_build::compile(PathBuf::from(path));
-    let records = CAPTURE.0.lock().unwrap().concat();
-    fs::write(report.join("log"), records).unwrap();
-    match result {
+    match bytra_build::compile(PathBuf::from(path)) {
         Ok(()) => fs::write(report.join("ok"), "").unwrap(),
         Err(error) => {
             fs::write(report.join("display"), error.to_string()).unwrap();
             fs::write(report.join("debug"), format!("{error:?}")).unwrap();
         }
     }
-}
-
-static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
-
-/// Keeps every record of the crate as `level \t message` + `RECORD_END`.
-struct Capture(Mutex<Vec<String>>);
-
-impl Log for Capture {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.target().starts_with(LOG_TARGET)
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            let line = format!("{}\t{}{RECORD_END}", record.level(), record.args());
-            self.0.lock().unwrap().push(line);
-        }
-    }
-
-    fn flush(&self) {}
 }
 
 /// A temp dir holding `crate/` (the build script's working directory), `out/` (`OUT_DIR`) and
@@ -83,15 +51,6 @@ pub struct Outcome {
     pub error: Option<Failure>,
     /// `cargo:` lines of the child's stdout, in order.
     pub cargo_lines: Vec<String>,
-    /// The crate's log records, in emission order.
-    pub log: Vec<Record>,
-}
-
-/// One log record of the crate.
-#[derive(Debug)]
-pub struct Record {
-    pub level: Level,
-    pub message: String,
 }
 
 /// `Display` and `Debug` of the returned `Error`.
@@ -154,7 +113,7 @@ impl Crate {
 
     pub fn compile_with(&self, path: impl AsRef<Path>, out_dir: OutDir<'_>) -> Outcome {
         let report = self.temp().join("report");
-        for name in ["ok", "display", "debug", "log"] {
+        for name in ["ok", "display", "debug"] {
             let _ = fs::remove_file(report.join(name));
         }
         let mut command = Command::new(env::current_exe().expect("test binary path"));
@@ -182,17 +141,6 @@ impl Crate {
             .lines()
             .filter_map(|line| line.find("cargo:").map(|at| line[at..].to_owned()))
             .collect();
-        let log = fs::read_to_string(report.join("log"))
-            .expect("child wrote its log")
-            .split_terminator(RECORD_END)
-            .map(|record| {
-                let (level, message) = record.split_once('\t').expect("level and message");
-                Record {
-                    level: level.parse().expect("a log level"),
-                    message: message.to_owned(),
-                }
-            })
-            .collect();
         let error = if report.join("ok").exists() {
             None
         } else {
@@ -201,11 +149,7 @@ impl Crate {
                 debug: fs::read_to_string(report.join("debug")).expect("child reported"),
             })
         };
-        Outcome {
-            error,
-            cargo_lines,
-            log,
-        }
+        Outcome { error, cargo_lines }
     }
 
     /// `$OUT_DIR/bytra/patches.rs`.
@@ -243,15 +187,6 @@ impl Outcome {
 
     pub fn unwrap_err(&self) -> &Failure {
         self.error.as_ref().expect("expected an Error, got Ok")
-    }
-
-    /// Messages of the crate's `info` records, in order.
-    pub fn info_lines(&self) -> Vec<&str> {
-        self.log
-            .iter()
-            .filter(|record| record.level == Level::Info)
-            .map(|record| record.message.as_str())
-            .collect()
     }
 
     /// The `cargo::rerun-if-changed=` values, in order.

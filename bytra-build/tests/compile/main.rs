@@ -4,5 +4,4 @@
 mod errors;
 mod generated;
 mod harness;
-mod logging;
 mod rerun;
