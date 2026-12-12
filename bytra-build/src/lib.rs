@@ -35,7 +35,7 @@
 //! [disable-update-check]                    # name: constant DISABLE_UPDATE_CHECK
 //! description = "Skip the update check."    # doc comment of the constant
 //! arch = "arm64"                            # slices to patch
-//! section = "__TEXT,__text"                 # where in the slice to search
+//! segment = "__TEXT,__text"                 # where in the slice to search
 //! signature = "FD 7B BF A9 ?? ?? ?? 94"     # bytes to find
 //! offset = 4                                # where to write, from the match start
 //! data = "1F 20 03 D5"                      # bytes to write (or `asm`, below)
@@ -260,13 +260,28 @@
 //! ## Where to search
 //!
 //! ```toml
-//! segment = "__TEXT"                              # one segment
-//! section = "__TEXT,__text"                       # one section, "SEGMENT,section"
-//! section = ["__TEXT,__text", "__TEXT,__const"]   # several
+//! segment = "__TEXT"                                # one segment
+//! segment = "__TEXT,__text"                         # one section: "SEGMENT,section"
+//! segment = ["__TEXT,__text", "__DATA"]             # several, segments and sections mixed
 //! ```
 //!
-//! Use `segment` or `section`, not both; without either the whole slice is searched. Of a list,
-//! every one present in the slice is searched; none present fails when the patches are applied.
+//! | `segment` | Searched |
+//! |---|---|
+//! | none | the whole slice |
+//! | `"__TEXT"` | the whole segment |
+//! | `"__TEXT,__text"` | that section only |
+//! | an array | every entry present in the slice; none present fails when the patches are applied |
+//!
+//! An entry that overlaps an earlier one is an error, reported at the later entry:
+//!
+//! | `segment` | Error |
+//! |---|---|
+//! | `["__TEXT", "__TEXT,__text"]` or `["__TEXT,__text", "__TEXT"]` | the section lies inside a segment already listed |
+//! | `["__TEXT,__text", "__TEXT,__text"]` | the same entry twice |
+//! | `["__TEXT,__text", "__TEXT,__const"]` | fine: two sections of one segment |
+//!
+//! Entries are checked in order and only the first bad one is reported. A name must not be empty:
+//! `""`, `",x"` and `"x,"` are rejected.
 //!
 //! ## How many matches
 //!
@@ -293,8 +308,7 @@
 //! | `asm` | one of `data`, `asm` | assembly source, `"@file.s"` or `{ file }`; needs `arch` | |
 //! | `offset` | no | integer, or string `"0x10"`, `"-0x10"` | `0` |
 //! | `arch` | no | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
-//! | `segment` | no | name or array of names | whole slice |
-//! | `section` | no | `"SEGMENT,section"` or array of them | whole slice |
+//! | `segment` | no | `"SEGMENT"`, `"SEGMENT,section"`, or an array of them | whole slice |
 //! | `matches` | no | `"all"`, `"first"` or integer ≥ 1 | `"all"` |
 //! | `skip_unmatched` | no | `true` or `false` | `false` |
 //! | `description` | no | string | |
