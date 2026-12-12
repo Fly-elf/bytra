@@ -7,31 +7,13 @@ publish = false
 
 [dependencies]
 bytra = { path = "../bytra" }
+anyhow = "1.0.105"
+signers = { version = "0.1.0", features = ["blocking"] }
+tempfile.workspace = true
 
 [build-dependencies]
 bytra-build = { path = "../bytra-build" }
 cc = "1.14.0"
 
-[dev-dependencies]
-anyhow = "1.0.105"
-signers = { version = "0.1.0", features = ["blocking"] }
-tempfile.workspace = true
-
 [lints]
 workspace = true
-
-[[example]]
-name = "basic"
-path = "basic.rs"
-
-[[example]]
-name = "out_file"
-path = "out_file.rs"
-
-[[example]]
-name = "fat_binary"
-path = "fat_binary.rs"
-
-[[example]]
-name = "errors"
-path = "errors.rs"
