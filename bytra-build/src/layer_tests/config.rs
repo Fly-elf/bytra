@@ -813,6 +813,49 @@ fn parse_reports_a_malformed_entry_before_a_later_duplicate() {
 }
 
 #[test]
+fn parse_reports_an_empty_name_as_wrong_type() {
+    for value in ["", ",", ",x", "x,"] {
+        let line = format!("segment = \"{value}\"");
+        let src = with(&line);
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{line}");
+        assert_within(&src, &error.span, &line);
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_name_inside_an_array_at_that_entry() {
+    for value in ["", ",", ",x", "x,"] {
+        let literal = format!("\"{value}\"");
+        let src = with(&format!("segment = [\"__DATA\", {literal}]"));
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{value:?}");
+        assert_at_entry(&src, &error, &literal, 0);
+    }
+}
+
+#[test]
+fn parse_reports_a_duplicate_before_a_later_malformed_entry() {
+    let src = with("segment = [\"__DATA\", \"__DATA\", \"__TEXT,\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__DATA".into()));
+    assert_at_entry(&src, &error, "\"__DATA\"", 1);
+}
+
+#[test]
+fn parse_reports_an_overlap_before_a_later_malformed_entry() {
+    let src = with("segment = [\"__DATA\", \"__DATA,__const\", \",\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__DATA".into(),
+            section: "__const".into()
+        }
+    );
+}
+
+#[test]
 fn parse_reports_an_area_error_next_to_the_errors_of_other_keys() {
     let src = with("segment = [\"__TEXT\", \"__TEXT,__text\"]\nbogus = 1");
     let errors = errs(&src);
