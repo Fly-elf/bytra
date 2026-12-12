@@ -1,9 +1,11 @@
 ---
 source: bytra-build/src/layer_tests/codegen.rs
+assertion_line: 306
 expression: src
 ---
 const _: () = ::bytra::__private::check_version("0.1.0");
 mod __scopes {
+    #[allow(dead_code)]
     pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Any,
         area: ::bytra::__private::Area::Whole,
@@ -11,6 +13,7 @@ mod __scopes {
     };
 }
 /// Raise the retry limit.
+#[allow(dead_code)]
 pub const DOCUMENTED: &::bytra::Patch = &::bytra::__private::leaf(
     "documented",
     const {

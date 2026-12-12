@@ -142,7 +142,8 @@ pub use api::private as __private;
 /// Call it inside a module of its own: it expands to the items [`bytra_build::compile`] writes
 /// from the build script. Each patch becomes a `pub const` [`&Patch`](Patch), named after
 /// the patch in upper case with `-` turned into `_` (`disable-update-check` becomes
-/// `DISABLE_UPDATE_CHECK`), its `description` as the doc comment.
+/// `DISABLE_UPDATE_CHECK`), its `description` as the doc comment. A constant you never use does
+/// not trigger a `dead_code` warning.
 ///
 /// The expansion fails to compile when the build script did not run `compile`, or when
 /// `bytra-build`'s version differs from this crate's: keep both on the same version.

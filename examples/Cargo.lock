@@ -159,10 +159,12 @@ name = "bytra-build"
 version = "0.1.0"
 dependencies = [
  "log",
+ "object 0.41.1",
  "prettyplease",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "yara-x",

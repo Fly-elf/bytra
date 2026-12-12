@@ -38,7 +38,7 @@ fn every_config_error_is_reported_one_per_line_in_source_order() {
 
     assert_eq!(
         outcome.unwrap_err().display,
-        "patches.toml:4:1: unknown key `foo`\npatches.toml:5:2: missing `data`"
+        "patches.toml:4:1: unknown key `foo`\npatches.toml:5:2: missing `data` or `asm`"
     );
 }
 

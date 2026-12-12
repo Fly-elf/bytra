@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::config::{Arch, Area, Config, Matches, PatchDef, Spanned, parse};
+use crate::config::{Arch, Area, Config, Content, Matches, PatchDef, Spanned, parse};
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
 const SIG: &str = r#"signature = "48 89""#;
@@ -99,7 +99,10 @@ fn signature_of(literal: &str) -> String {
 }
 
 fn data_of(literal: &str) -> Vec<u8> {
-    one(&with_data(&format!("data = {literal}"))).data
+    match one(&with_data(&format!("data = {literal}"))).content {
+        Content::Data(data) => data,
+        Content::Asm(_) => panic!("expected data"),
+    }
 }
 
 fn text(src: &str, spanned: &Spanned<String>) -> String {
@@ -119,7 +122,7 @@ fn parse_reads_a_minimal_patch_with_defaults() {
     assert_eq!(patch.arch, None);
     assert_eq!(patch.area, None);
     assert_eq!(patch.offset, 0);
-    assert_eq!(patch.data, vec![0x90]);
+    assert_eq!(patch.content, Content::Data(vec![0x90]));
     assert_eq!(patch.matches, Matches::All);
     assert!(!patch.skip_unmatched);
 }
@@ -148,7 +151,7 @@ skip_unmatched = true
     );
     assert_eq!(patch.signature.value, "{ 1f 20 03 d5 }");
     assert_eq!(patch.offset, -4);
-    assert_eq!(patch.data, vec![0xc0, 0x03, 0x5f, 0xd6]);
+    assert_eq!(patch.content, Content::Data(vec![0xc0, 0x03, 0x5f, 0xd6]));
     assert_eq!(patch.matches, Matches::Exactly(2));
     assert!(patch.skip_unmatched);
 }
@@ -169,7 +172,7 @@ fn parse_returns_patches_in_file_order() {
     for patch in &config.patches {
         assert_eq!(text(src, &patch.name), patch.name.value);
     }
-    assert_eq!(config.patches[1].data, vec![0x04]);
+    assert_eq!(config.patches[1].content, Content::Data(vec![0x04]));
 }
 
 #[test]
@@ -258,7 +261,7 @@ fn parse_reads_a_key_after_a_header_as_part_of_that_patch() {
 
 #[test]
 fn parse_reports_keys_of_later_features_as_unknown() {
-    for key in ["address", "asm", "expect"] {
+    for key in ["address", "expect"] {
         let src = with(&format!("{key} = \"x\""));
         let error = single_error(&src);
         assert_eq!(error.kind, Kind::UnknownKey(key.into()), "{key}");
@@ -282,7 +285,7 @@ fn parse_reads_a_patch_written_as_an_inline_table() {
     assert_eq!(patch.name.value, "p");
     assert_key_span(src, &patch.name.span, "p");
     assert_eq!(patch.signature.value, "{48 89}");
-    assert_eq!(patch.data, vec![0x90]);
+    assert_eq!(patch.content, Content::Data(vec![0x90]));
     assert_eq!(patch.offset, 2);
 }
 
@@ -299,8 +302,8 @@ fn parse_reports_the_errors_of_an_inline_table_patch() {
     assert_key_span(src, &unknown.span, "bogus");
     let missing = errors
         .iter()
-        .find(|e| e.kind == Kind::MissingKey("data"))
-        .expect("missing data");
+        .find(|e| e.kind == Kind::MissingContent)
+        .expect("missing content");
     assert_key_span(src, &missing.span, "p");
 }
 
@@ -397,10 +400,10 @@ fn parse_reports_a_missing_signature_at_the_table_key() {
 }
 
 #[test]
-fn parse_reports_a_missing_data_at_the_table_key() {
+fn parse_reports_missing_content_at_the_table_key() {
     let src = doc(&[SIG]);
     let error = single_error(&src);
-    assert_eq!(error.kind, Kind::MissingKey("data"));
+    assert_eq!(error.kind, Kind::MissingContent);
     assert_eq!(error.span, table_key(&src, "p"));
 }
 
@@ -415,7 +418,7 @@ fn parse_reports_both_missing_keys_of_an_empty_patch() {
             .iter()
             .any(|e| e.kind == Kind::MissingKey("signature"))
     );
-    assert!(errors.iter().any(|e| e.kind == Kind::MissingKey("data")));
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
     for error in &errors {
         assert_eq!(error.span, table_key(src, "p"));
     }
@@ -886,8 +889,8 @@ data = \"90\"
     assert_within(src, &bad_hex.span, "data = \"zz\"");
     let missing = errors
         .iter()
-        .find(|e| e.kind == Kind::MissingKey("data"))
-        .expect("missing data of b");
+        .find(|e| e.kind == Kind::MissingContent)
+        .expect("missing content of b");
     assert_eq!(missing.span, table_key(src, "b"));
 }
 
@@ -974,7 +977,7 @@ signature = \"48\"
             .iter()
             .any(|e| e.kind == Kind::NotATable("answer".into()))
     );
-    assert!(errors.iter().any(|e| e.kind == Kind::MissingKey("data")));
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
 }
 
 #[test]
@@ -1033,4 +1036,388 @@ fn parse_reads_offsets_at_the_i64_limits() {
         let patch = one(&with(&format!("offset = {literal}")));
         assert_eq!(patch.offset, expected, "offset = {literal}");
     }
+}
+
+const ARCH: &str = r#"arch = "arm64""#;
+
+fn with_asm(line: &str) -> String {
+    doc(&[SIG, ARCH, line])
+}
+
+fn asm_of(literal: &str) -> Spanned<String> {
+    let src = with_asm(&format!("asm = {literal}"));
+    match one(&src).content {
+        Content::Asm(asm) => asm,
+        Content::Data(data) => panic!("expected asm, got data {data:?}"),
+    }
+}
+
+fn assert_exact_value_span(src: &str, span: &Range<usize>, literal: &str) {
+    assert_eq!(*span, range_of(src, literal), "span of {literal}");
+}
+
+#[test]
+fn parse_reads_an_asm_patch() {
+    let src = doc(&[SIG, ARCH, "asm = \"mov x0, #1\""]);
+    let patch = one(&src);
+
+    assert_eq!(patch.arch, Some(Arch::Arm64));
+    let Content::Asm(asm) = patch.content else {
+        panic!("expected asm");
+    };
+    assert_eq!(asm.value, "mov x0, #1");
+    assert_exact_value_span(&src, &asm.span, "\"mov x0, #1\"");
+}
+
+#[test]
+fn parse_spans_the_asm_value_with_its_delimiters() {
+    let cases = [
+        r#""nop""#,
+        r#"'nop'"#,
+        "\"\"\"\nnop\nret\n\"\"\"",
+        "'''\nnop\nret\n'''",
+    ];
+    for literal in cases {
+        let src = with_asm(&format!("asm = {literal}"));
+        let Content::Asm(asm) = one(&src).content else {
+            panic!("expected asm for {literal:?}");
+        };
+        assert_exact_value_span(&src, &asm.span, literal);
+    }
+}
+
+#[test]
+fn parse_takes_the_asm_text_as_it_is() {
+    assert_eq!(asm_of("\"  nop  \"").value, "  nop  ");
+    assert_eq!(asm_of("\"\\tnop\\n\"").value, "\tnop\n");
+    assert_eq!(
+        asm_of("'mov x0, #1 ; \"q\" \\n'").value,
+        "mov x0, #1 ; \"q\" \\n"
+    );
+    assert_eq!(asm_of("\"nop\\n  ret\"").value, "nop\n  ret");
+}
+
+#[test]
+fn parse_keeps_the_lines_of_a_multiline_asm_string() {
+    assert_eq!(
+        asm_of("'''\nmov x0, #1\n    ret\n'''").value,
+        "mov x0, #1\n    ret\n"
+    );
+    assert_eq!(
+        asm_of("\"\"\"\nmov x0, #1\nret\"\"\"").value,
+        "mov x0, #1\nret"
+    );
+}
+
+#[test]
+fn parse_does_not_check_the_asm_syntax() {
+    assert_eq!(
+        asm_of("\"this is not assembly\"").value,
+        "this is not assembly"
+    );
+}
+
+#[test]
+fn parse_accepts_empty_and_blank_asm() {
+    for value in ["", " ", "  \\t \\n "] {
+        let literal = format!("\"{value}\"");
+        let asm = asm_of(&literal);
+        assert!(asm.value.trim().is_empty(), "asm = {literal}");
+    }
+    assert_eq!(asm_of("\"\"").value, "");
+    assert_eq!(asm_of("\"   \"").value, "   ");
+}
+
+#[test]
+fn parse_accepts_asm_with_every_arch_value() {
+    let cases = [
+        ("arm64", Arch::Arm64),
+        ("x86_64", Arch::X86_64),
+        ("arm64e", Arch::Arm64e),
+        ("arm64e.x1", Arch::Arm64eX1),
+        ("x86_64h", Arch::X86_64h),
+    ];
+    for (value, expected) in cases {
+        let patch = one(&doc(&[
+            SIG,
+            &format!("arch = \"{value}\""),
+            "asm = \"nop\"",
+        ]));
+        assert_eq!(patch.arch, Some(expected), "arch = {value}");
+        assert!(matches!(patch.content, Content::Asm(_)), "arch = {value}");
+    }
+}
+
+#[test]
+fn parse_accepts_asm_next_to_the_other_options() {
+    let src = r#"
+[p]
+description = "returns one"
+arch = "x86_64"
+section = "__TEXT,__text"
+signature = "{ 48 89 }"
+offset = 4
+asm = "mov eax, 1"
+matches = "first"
+skip_unmatched = true
+"#;
+    let patch = one(src);
+
+    assert_eq!(patch.arch, Some(Arch::X86_64));
+    assert_eq!(patch.offset, 4);
+    assert_eq!(patch.matches, Matches::First);
+    assert!(patch.skip_unmatched);
+    assert_eq!(
+        patch.content,
+        Content::Asm(Spanned {
+            value: "mov eax, 1".into(),
+            span: range_of(src, "\"mov eax, 1\""),
+        })
+    );
+}
+
+#[test]
+fn parse_reads_an_asm_patch_written_as_an_inline_table() {
+    let src = "p = { signature = \"48\", arch = \"arm64\", asm = \"ret\" }\n";
+    let Content::Asm(asm) = one(src).content else {
+        panic!("expected asm");
+    };
+
+    assert_eq!(asm.value, "ret");
+    assert_exact_value_span(src, &asm.span, "\"ret\"");
+}
+
+#[test]
+fn parse_mixes_data_and_asm_patches_in_one_file() {
+    let src = "\
+[a]
+signature = \"01\"
+data = \"02\"
+
+[b]
+signature = \"03\"
+arch = \"arm64\"
+asm = \"ret\"
+
+[c]
+signature = \"05\"
+data = \"06\"
+";
+    let config = ok(src);
+
+    assert_eq!(config.patches[0].content, Content::Data(vec![0x02]));
+    assert!(matches!(config.patches[1].content, Content::Asm(_)));
+    assert_eq!(config.patches[2].content, Content::Data(vec![0x06]));
+}
+
+#[test]
+fn parse_reports_a_file_reference_in_asm_as_unsupported() {
+    for value in ["@patch.s", "@"] {
+        let src = with_asm(&format!("asm = \"{value}\""));
+        let error = single_error(&src);
+        assert_eq!(error.kind, Kind::FileValueUnsupported, "asm = {value:?}");
+        assert_within(&src, &error.span, &format!("asm = \"{value}\""));
+    }
+}
+
+#[test]
+fn parse_reports_a_table_value_on_asm_as_unsupported() {
+    let src = with_asm("asm = { text = \"nop\" }");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::TableValueUnsupported);
+    assert_within(&src, &error.span, "asm = { text = \"nop\" }");
+}
+
+#[test]
+fn parse_reports_a_non_string_asm_as_wrong_type() {
+    for literal in ["1", "true", "1.5", "[\"nop\"]", "[]"] {
+        let src = with_asm(&format!("asm = {literal}"));
+        let error = single_error(&src);
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "asm",
+                expected: "a string"
+            },
+            "asm = {literal}"
+        );
+        assert_within(&src, &error.span, &format!("asm = {literal}"));
+    }
+}
+
+#[test]
+fn parse_reports_data_after_asm_as_a_conflict_at_the_data_key() {
+    let src = doc(&[SIG, ARCH, "asm = \"nop\"", "data = \"90\""]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_key_span(&src, &error.span, "data");
+}
+
+#[test]
+fn parse_reports_asm_after_data_as_a_conflict_at_the_asm_key() {
+    let src = doc(&[SIG, ARCH, "data = \"90\"", "asm = \"nop\""]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_key_span(&src, &error.span, "asm");
+}
+
+#[test]
+fn parse_reports_a_content_conflict_inside_an_inline_table() {
+    let src = "p = { signature = \"48\", arch = \"arm64\", asm = \"ret\", data = \"90\" }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_key_span(src, &error.span, "data");
+}
+
+#[test]
+fn parse_reports_the_conflict_and_the_missing_arch_of_asm_and_data_together() {
+    let src = doc(&[SIG, "data = \"90\"", "asm = \"nop\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let conflict = errors
+        .iter()
+        .find(|e| e.kind == Kind::ContentConflict)
+        .expect("content conflict");
+    assert_key_span(&src, &conflict.span, "asm");
+    assert!(errors.iter().any(|e| e.kind == Kind::AsmNeedsArch));
+}
+
+#[test]
+fn parse_reports_asm_without_arch_at_the_asm_key() {
+    let src = doc(&[SIG, "asm = \"nop\""]);
+    let error = single_error(&src);
+    let key = range_of(&src, "asm");
+
+    assert_eq!(error.kind, Kind::AsmNeedsArch);
+    assert_eq!(error.span.start, key.start, "span {:?}", error.span);
+    assert_within(&src, &error.span, "asm = \"nop\"");
+}
+
+#[test]
+fn parse_reports_asm_without_arch_in_an_inline_table() {
+    let src = "p = { signature = \"48\", asm = \"ret\" }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::AsmNeedsArch);
+    assert_eq!(error.span.start, range_of(src, "asm").start);
+    assert_within(src, &error.span, "asm = \"ret\"");
+}
+
+#[test]
+fn parse_reports_a_missing_signature_next_to_asm() {
+    let src = doc(&[ARCH, "asm = \"nop\""]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingKey("signature"));
+    assert_eq!(error.span, table_key(&src, "p"));
+}
+
+#[test]
+fn parse_collects_every_error_of_an_asm_patch() {
+    let src = "\
+[p]
+signature = \"48\"
+asm = \"nop\"
+matches = 0
+bogus = 1
+";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::AsmNeedsArch));
+    assert!(errors.iter().any(|e| e.kind == Kind::ZeroMatches));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == Kind::UnknownKey("bogus".into()))
+    );
+}
+
+#[test]
+fn parse_reports_the_asm_errors_of_several_patches() {
+    let src = "\
+[a]
+signature = \"48\"
+asm = \"nop\"
+
+[b]
+signature = \"48\"
+arch = \"arm64\"
+asm = \"nop\"
+
+[c]
+signature = \"48\"
+asm = 1
+arch = \"arm64\"
+";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::AsmNeedsArch));
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::WrongType { key: "asm", .. }))
+    );
+}
+
+#[test]
+fn parse_still_reports_missing_content_for_a_patch_with_only_arch() {
+    let src = doc(&[SIG, ARCH]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingContent);
+    assert_eq!(error.span, table_key(&src, "p"));
+}
+
+#[test]
+fn parse_reports_missing_content_next_to_an_unknown_key() {
+    let src = doc(&[SIG, "bogus = 1"]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == Kind::UnknownKey("bogus".into()))
+    );
+}
+
+#[test]
+fn parse_reports_asm_text_with_multibyte_characters_at_exact_spans() {
+    let src = "[p]\nsignature = \"48\"\narch = \"arm64\"\nasm = \"nop ; caffè ☕\"\nbogus = 1\n";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_key_span(src, &errors[0].span, "bogus");
+}
+
+#[test]
+fn parse_does_not_ask_for_arch_again_when_the_arch_is_invalid() {
+    for line in ["arch = \"mips\"", "arch = 1"] {
+        let src = doc(&[SIG, line, "asm = \"nop\""]);
+        let errors = errs(&src);
+
+        assert_eq!(errors.len(), 1, "{line}: {errors:?}");
+        assert_ne!(errors[0].kind, Kind::AsmNeedsArch, "{line}");
+    }
+}
+
+#[test]
+fn parse_reports_a_bad_data_next_to_the_content_conflict() {
+    let src = doc(&[SIG, ARCH, "data = \"zz\"", "asm = \"nop\""]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::ContentConflict));
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::BadHex { key: "data", .. }))
+    );
 }

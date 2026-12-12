@@ -38,13 +38,14 @@
 //! section = "__TEXT,__text"                 # where in the slice to search
 //! signature = "FD 7B BF A9 ?? ?? ?? 94"     # bytes to find
 //! offset = 4                                # where to write, from the match start
-//! data = "1F 20 03 D5"                      # bytes to write
+//! data = "1F 20 03 D5"                      # bytes to write (or `asm`, below)
 //! matches = 1                               # matches each slice must have
 //! skip_unmatched = true                     # a slice with no match is skipped, not an error
 //! ```
 //!
-//! Only `signature` and `data` are required. The constant is the name in upper case with `-`
-//! turned into `_`; a name starts with a letter or `_` and holds only letters, digits, `_` and `-`.
+//! Only `signature` and one of `data` or `asm` are required. The constant is the name in upper
+//! case with `-` turned into `_`; a name starts with a letter or `_` and holds only letters,
+//! digits, `_` and `-`.
 //!
 //! ## Signatures
 //!
@@ -80,6 +81,70 @@
 //!
 //! For a hex offset, use a string: `offset = "0x10"` or `"-0x10"`. The written bytes may reach past
 //! the match, but must stay inside the slice.
+//!
+//! ## Writing the bytes as assembly
+//!
+//! `asm` replaces `data`: the code is assembled when the build script runs, and its bytes are
+//! written like `data`. It needs `arch`, to know the instruction set.
+//!
+//! ```toml
+//! [trial-days-arm64]
+//! arch = "arm64"
+//! signature = "E0 00 80 52 C0 03 5F D6"    # mov w0, #7 ; ret
+//! asm = '''
+//! mov w0, #30
+//! ret
+//! '''
+//!
+//! [trial-days-x86_64]
+//! arch = "x86_64"
+//! signature = "B8 07 00 00 00 C3"          # mov eax, 7 ; ret
+//! asm = '''
+//! .att_syntax
+//! movl $30, %eax
+//! ret
+//! '''
+//! ```
+//!
+//! | | |
+//! |---|---|
+//! | `arch` | `"arm64"`, `"arm64e"`, `"arm64e.x1"` assemble as arm64; `"x86_64"`, `"x86_64h"` as x86-64 |
+//! | x86-64 syntax | Intel without prefixes (`mov eax, 1`); `.att_syntax` on its first line switches that patch to AT&T |
+//! | arm64 instructions | every instruction is accepted for every subtype, `pacibsppc` and `ldraa` included |
+//! | self-contained | no `call`, `bl` or branch to anything outside the patch |
+//! | labels | local to each patch: two patches may both define `.Lend:` |
+//! | string | write it as a literal string (`'''…'''`), so `\` stays as written and errors point at their line |
+//!
+//! ### Requirement
+//!
+//! The assembler is `llc` from rustup's `llvm-tools` component, looked up in the toolchain that
+//! runs the build. Without it the build fails; install it once with either of:
+//!
+//! ```sh
+//! rustup component add llvm-tools
+//! ```
+//!
+//! ```toml
+//! # rust-toolchain.toml
+//! [toolchain]
+//! components = ["llvm-tools"]
+//! ```
+//!
+//! ### Assembly errors
+//!
+//! Each line is reported where the `asm` string starts, except an assembly error, which points at
+//! its line and column in the string (at the start of the string when it holds `\` escapes).
+//!
+//! ```text
+//! patches.toml:6:3: invalid instruction mnemonic 'bogus'
+//! patches.toml:9:7: `asm` assembles to no bytes
+//! patches.toml:14:7: `asm` calls or branches outside itself: only self-contained code is supported
+//! patches.toml:19:7: `asm` leaves its section: write only the code to patch in
+//! patches.toml:3:1: `asm` needs `arch`
+//! patches.toml:1:2: missing `data` or `asm`
+//! patches.toml:5:1: `data` and `asm` exclude each other
+//! patches.toml:4:7: `llc` not found at `…/bin/llc`: run `rustup component add llvm-tools`, or add `components = ["llvm-tools"]` to `rust-toolchain.toml`
+//! ```
 //!
 //! ## Which slices
 //!
@@ -126,7 +191,8 @@
 //! | Key | Required | Value | Default |
 //! |---|---|---|---|
 //! | `signature` | yes | hex, `'"text"'` or `'/regex/'` | |
-//! | `data` | yes | hex bytes, `"90 90"` | |
+//! | `data` | one of `data`, `asm` | hex bytes, `"90 90"` | |
+//! | `asm` | one of `data`, `asm` | assembly source; needs `arch` | |
 //! | `offset` | no | integer, or string `"0x10"`, `"-0x10"` | `0` |
 //! | `arch` | no | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
 //! | `segment` | no | name or array of names | whole slice |
@@ -203,6 +269,8 @@
     env!("CARGO_PKG_VERSION"),
     "/bytra/macro.include_patches.html"
 )]
+mod asm;
+
 mod api {
     mod compile;
 
@@ -224,7 +292,7 @@ mod config {
     mod model;
     mod parse;
 
-    pub(crate) use model::{Arch, Area, Config, Matches, PatchDef, Spanned};
+    pub(crate) use model::{Arch, Area, Config, Content, Matches, PatchDef, Spanned};
     pub(crate) use parse::parse;
 }
 
@@ -243,6 +311,7 @@ pub use error::Error;
 
 #[cfg(test)]
 mod layer_tests {
+    mod asm;
     mod codegen;
     mod config;
     mod patch;

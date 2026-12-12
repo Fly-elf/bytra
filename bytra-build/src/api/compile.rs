@@ -37,6 +37,10 @@ use crate::patch::{self, PatchSet};
 ///
 /// - the patch file cannot be read, is not valid TOML, or has an unknown key or an invalid value;
 /// - a signature is not a valid YARA pattern;
+/// - an `asm` patch cannot be assembled: `llc` is missing (run `rustup component add
+///   llvm-tools`), the code has an assembly error, assembles to no bytes, calls or branches outside
+///   itself, or leaves its section; assembly errors are reported at their line and column, see
+///   [Writing the bytes as assembly](crate#writing-the-bytes-as-assembly);
 /// - a patch name is invalid, or two names give the same constant; names are checked only once
 ///   the rest of the file is valid;
 /// - `OUT_DIR` is not set, because `compile` was not called from a build script;

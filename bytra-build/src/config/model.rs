@@ -13,9 +13,15 @@ pub(crate) struct PatchDef {
     pub(crate) area: Option<Area>,
     pub(crate) signature: Spanned<String>,
     pub(crate) offset: i64,
-    pub(crate) data: Vec<u8>,
+    pub(crate) content: Content,
     pub(crate) matches: Matches,
     pub(crate) skip_unmatched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Content {
+    Data(Vec<u8>),
+    Asm(Spanned<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

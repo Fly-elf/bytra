@@ -1,24 +1,29 @@
 ---
 source: bytra-build/tests/compile/generated.rs
+assertion_line: 239
 expression: krate.generated()
 ---
 const _: () = ::bytra::__private::check_version("0.1.0");
 mod __scopes {
+    #[allow(dead_code)]
     pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Any,
         area: ::bytra::__private::Area::Whole,
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
     };
+    #[allow(dead_code)]
     pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Family(::bytra::__private::Family::Arm64),
         area: ::bytra::__private::Area::Sections(&[("__TEXT", "__text")]),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_1.yarac")),
     };
+    #[allow(dead_code)]
     pub(super) static SCOPE_2: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Family(::bytra::__private::Family::X86_64),
         area: ::bytra::__private::Area::Segments(&["__TEXT", "__DATA"]),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_2.yarac")),
     };
+    #[allow(dead_code)]
     pub(super) static SCOPE_3: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
         area: ::bytra::__private::Area::Sections(
@@ -26,11 +31,13 @@ mod __scopes {
         ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_3.yarac")),
     };
+    #[allow(dead_code)]
     pub(super) static SCOPE_4: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64eX1),
         area: ::bytra::__private::Area::Whole,
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_4.yarac")),
     };
+    #[allow(dead_code)]
     pub(super) static SCOPE_5: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Exact(::bytra::Arch::X86_64h),
         area: ::bytra::__private::Area::Segments(&["__TEXT"]),
@@ -38,6 +45,7 @@ mod __scopes {
     };
 }
 /// Any slice, the whole slice.
+#[allow(dead_code)]
 pub const WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
     "whole_any",
     const {
@@ -55,6 +63,7 @@ pub const WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
 );
 /** Two lines
 of description.*/
+#[allow(dead_code)]
 pub const ARM64_TEXT: &::bytra::Patch = &::bytra::__private::leaf(
     "arm64_text",
     const {
@@ -70,6 +79,7 @@ pub const ARM64_TEXT: &::bytra::Patch = &::bytra::__private::leaf(
         ]
     },
 );
+#[allow(dead_code)]
 pub const X86_SEGMENTS: &::bytra::Patch = &::bytra::__private::leaf(
     "x86-segments",
     const {
@@ -85,6 +95,7 @@ pub const X86_SEGMENTS: &::bytra::Patch = &::bytra::__private::leaf(
         ]
     },
 );
+#[allow(dead_code)]
 pub const ARM64E_REGEX: &::bytra::Patch = &::bytra::__private::leaf(
     "arm64e_regex",
     const {
@@ -100,6 +111,7 @@ pub const ARM64E_REGEX: &::bytra::Patch = &::bytra::__private::leaf(
         ]
     },
 );
+#[allow(dead_code)]
 pub const X1: &::bytra::Patch = &::bytra::__private::leaf(
     "x1",
     const {
@@ -115,6 +127,7 @@ pub const X1: &::bytra::Patch = &::bytra::__private::leaf(
         ]
     },
 );
+#[allow(dead_code)]
 pub const HASWELL: &::bytra::Patch = &::bytra::__private::leaf(
     "haswell",
     const {
@@ -130,6 +143,7 @@ pub const HASWELL: &::bytra::Patch = &::bytra::__private::leaf(
         ]
     },
 );
+#[allow(dead_code)]
 pub const SHARES_WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
     "shares_whole_any",
     const {

@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range};
+use std::{fmt, ops::Range, path::PathBuf};
 
 use crate::diagnostic::Diagnostic;
 
@@ -53,6 +53,12 @@ pub(crate) enum ConfigErrorKind {
     },
     #[error("missing `{0}`")]
     MissingKey(&'static str),
+    #[error("missing `data` or `asm`")]
+    MissingContent,
+    #[error("`data` and `asm` exclude each other")]
+    ContentConflict,
+    #[error("`asm` needs `arch`")]
+    AsmNeedsArch,
     #[error("`@path` values are not supported yet")]
     FileValueUnsupported,
     #[error("table values are not supported yet")]
@@ -74,6 +80,39 @@ pub(crate) enum ConfigErrorKind {
 pub(crate) struct RuleError {
     pub(crate) rule: usize,
     pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{kind}")]
+pub(crate) struct AsmError {
+    pub(crate) stub: Option<usize>,
+    pub(crate) kind: AsmErrorKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum AsmErrorKind {
+    #[error(
+        "`llc` not found at `{}`: run `rustup component add llvm-tools`, or add \
+         `components = [\"llvm-tools\"]` to `rust-toolchain.toml`",
+        .0.display()
+    )]
+    LlcMissing(PathBuf),
+    #[error("cannot locate `llc`: {0}")]
+    Locate(String),
+    #[error("cannot run `llc`: {0}")]
+    Run(String),
+    #[error("{message}")]
+    Syntax {
+        line: usize,
+        column: usize,
+        message: String,
+    },
+    #[error("`asm` assembles to no bytes")]
+    Empty,
+    #[error("`asm` calls or branches outside itself: only self-contained code is supported")]
+    Relocation,
+    #[error("`asm` leaves its section: write only the code to patch in")]
+    LeavesSection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

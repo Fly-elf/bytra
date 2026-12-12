@@ -10,7 +10,7 @@ use std::{
 use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
 use patches::{
     GREETING, LEGACY_BANNER, MORE_RETRIES_ARM64, MORE_RETRIES_X86_64, NO_UPDATE_CHECK_ARM64,
-    NO_UPDATE_CHECK_X86_64,
+    NO_UPDATE_CHECK_X86_64, TRIAL_DAYS_ARM64, TRIAL_DAYS_X86_64,
 };
 use tempfile::TempDir;
 
@@ -18,8 +18,11 @@ mod patches {
     bytra::include_patches!();
 }
 
-const ORIGINAL_OUTPUT: &str = "Hello from the demo app\nretries: 3\nupdate check: on\n";
-const PATCHED_OUTPUT: &str = "Hello from bytra!\nretries: 10\nupdate check: off\n";
+const ORIGINAL_OUTPUT: &str =
+    "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n";
+const PATCHED_OUTPUT: &str = "Hello from bytra!\nretries: 10\nupdate check: off\ntrial days: 7\n";
+const TRIAL_OUTPUT: &str =
+    "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 30\n";
 
 /// A copy of a demo binary `build.rs` wrote to `OUT_DIR`, in its own temp dir.
 struct Demo {
@@ -138,6 +141,28 @@ fn the_fat_demo_takes_every_showcase_patch_in_each_slice() {
     resign(&demo.path);
     assert_runs(&demo.path, "arm64", PATCHED_OUTPUT);
     assert_runs(&demo.path, "x86_64", PATCHED_OUTPUT);
+}
+
+#[test]
+fn the_asm_patches_extend_the_trial_in_each_slice() {
+    let demo = Demo::copy("demo");
+
+    let report = Patcher::target(&demo.path)
+        .apply([TRIAL_DAYS_ARM64, TRIAL_DAYS_X86_64])
+        .expect("apply the asm patches");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("trial-days-arm64", Arch::Arm64, applied()),
+            ("trial-days-x86_64", Arch::X86_64, applied()),
+        ]
+    );
+    assert_ne!(fs::read(&demo.path).unwrap(), demo.original);
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "arm64", TRIAL_OUTPUT);
+    assert_runs(&demo.path, "x86_64", TRIAL_OUTPUT);
 }
 
 #[test]

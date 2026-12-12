@@ -46,3 +46,25 @@ description = "Hide the legacy banner of older builds."
 signature = "/Legacy mode v[0-9]+/"
 data = "00"
 skip_unmatched = true
+
+# `asm` writes the bytes as assembly instead of hex: it is assembled at build time with rustup's `llc`
+# (`rustup component add llvm-tools`). Literal multi-line strings keep the code readable.
+[trial-days-arm64]
+description = "Extend the trial from 7 to 30 days on arm64."
+arch = "arm64"
+signature = "E0 00 80 52 C0 03 5F D6"    # mov w0, #7 ; ret
+asm = '''
+mov w0, #30
+ret
+'''
+
+# x86_64 stubs start in Intel syntax; `.att_syntax` switches this one to AT&T.
+[trial-days-x86_64]
+description = "Extend the trial from 7 to 30 days on x86_64."
+arch = "x86_64"
+signature = "B8 07 00 00 00 C3"          # mov eax, 7 ; ret
+asm = '''
+.att_syntax
+movl $30, %eax
+ret
+'''
