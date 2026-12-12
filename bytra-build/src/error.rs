@@ -97,14 +97,12 @@ pub(crate) struct RuleError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{kind}")]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) struct CutError {
     pub(crate) span: Option<Range<usize>>,
     pub(crate) kind: CutErrorKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum CutErrorKind {
     #[error("{0}")]
     Syntax(String),
