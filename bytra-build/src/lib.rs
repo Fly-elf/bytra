@@ -203,6 +203,8 @@
     env!("CARGO_PKG_VERSION"),
     "/bytra/macro.include_patches.html"
 )]
+mod asm;
+
 mod api {
     mod compile;
 
@@ -224,7 +226,7 @@ mod config {
     mod model;
     mod parse;
 
-    pub(crate) use model::{Arch, Area, Config, Matches, PatchDef, Spanned};
+    pub(crate) use model::{Arch, Area, Config, Content, Matches, PatchDef, Spanned};
     pub(crate) use parse::parse;
 }
 
@@ -243,6 +245,7 @@ pub use error::Error;
 
 #[cfg(test)]
 mod layer_tests {
+    mod asm;
     mod codegen;
     mod config;
     mod patch;

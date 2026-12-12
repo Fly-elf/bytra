@@ -5,7 +5,7 @@ use toml::{
     de::{DeTable, DeValue},
 };
 
-use super::{Arch, Area, Config, Matches, PatchDef, Spanned as Located};
+use super::{Arch, Area, Config, Content, Matches, PatchDef, Spanned as Located};
 use crate::error::{ConfigError, ConfigErrorKind};
 
 pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
@@ -149,7 +149,7 @@ fn patch_def(
         area,
         signature: signature?,
         offset,
-        data: data?,
+        content: Content::Data(data?),
         matches,
         skip_unmatched,
     })
@@ -316,6 +316,11 @@ fn parse_data(value: &DeValue<'_>, span: Range<usize>) -> Result<Vec<u8>, Config
         return Err(error_at(span, ConfigErrorKind::EmptyData));
     }
     Ok(bytes)
+}
+
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn parse_asm(value: &DeValue<'_>, span: Range<usize>) -> Result<Located<String>, ConfigError> {
+    todo!()
 }
 
 fn parse_matches(value: &DeValue<'_>, span: Range<usize>) -> Result<Matches, ConfigError> {

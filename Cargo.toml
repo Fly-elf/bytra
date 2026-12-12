@@ -13,6 +13,7 @@ yara-x = { version = "1.25.0", default-features = false }
 thiserror = "2.0.21"
 log = "0.4.35"
 tempfile = "3.27.0"
+object = { version = "0.41.1", default-features = false }
 
 [workspace.lints.rust]
 missing_docs = "warn"

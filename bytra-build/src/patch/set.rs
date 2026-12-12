@@ -81,7 +81,10 @@ impl PatchSet {
                     scope,
                     rule: ident,
                     offset: def.offset,
-                    data: def.data,
+                    data: match def.content {
+                        config::Content::Data(data) => data,
+                        config::Content::Asm(_) => todo!(),
+                    },
                     matches: def.matches,
                     skip_unmatched: def.skip_unmatched,
                 }],
@@ -139,6 +142,17 @@ impl PatchSet {
     pub(crate) fn files(&self) -> &[PathBuf] {
         &self.files
     }
+}
+
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn locate_in_string(
+    path: &Path,
+    source: &str,
+    value: &Range<usize>,
+    line: usize,
+    column: usize,
+) -> Location {
+    todo!()
 }
 
 fn locate(path: &Path, source: &str, offset: usize) -> Location {

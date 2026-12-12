@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::config::{Arch, Area, Config, Matches, PatchDef, Spanned, parse};
+use crate::config::{Arch, Area, Config, Content, Matches, PatchDef, Spanned, parse};
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
 const SIG: &str = r#"signature = "48 89""#;
@@ -99,7 +99,10 @@ fn signature_of(literal: &str) -> String {
 }
 
 fn data_of(literal: &str) -> Vec<u8> {
-    one(&with_data(&format!("data = {literal}"))).data
+    match one(&with_data(&format!("data = {literal}"))).content {
+        Content::Data(data) => data,
+        Content::Asm(_) => panic!("expected data"),
+    }
 }
 
 fn text(src: &str, spanned: &Spanned<String>) -> String {
@@ -119,7 +122,7 @@ fn parse_reads_a_minimal_patch_with_defaults() {
     assert_eq!(patch.arch, None);
     assert_eq!(patch.area, None);
     assert_eq!(patch.offset, 0);
-    assert_eq!(patch.data, vec![0x90]);
+    assert_eq!(patch.content, Content::Data(vec![0x90]));
     assert_eq!(patch.matches, Matches::All);
     assert!(!patch.skip_unmatched);
 }
@@ -148,7 +151,7 @@ skip_unmatched = true
     );
     assert_eq!(patch.signature.value, "{ 1f 20 03 d5 }");
     assert_eq!(patch.offset, -4);
-    assert_eq!(patch.data, vec![0xc0, 0x03, 0x5f, 0xd6]);
+    assert_eq!(patch.content, Content::Data(vec![0xc0, 0x03, 0x5f, 0xd6]));
     assert_eq!(patch.matches, Matches::Exactly(2));
     assert!(patch.skip_unmatched);
 }
@@ -169,7 +172,7 @@ fn parse_returns_patches_in_file_order() {
     for patch in &config.patches {
         assert_eq!(text(src, &patch.name), patch.name.value);
     }
-    assert_eq!(config.patches[1].data, vec![0x04]);
+    assert_eq!(config.patches[1].content, Content::Data(vec![0x04]));
 }
 
 #[test]
@@ -282,7 +285,7 @@ fn parse_reads_a_patch_written_as_an_inline_table() {
     assert_eq!(patch.name.value, "p");
     assert_key_span(src, &patch.name.span, "p");
     assert_eq!(patch.signature.value, "{48 89}");
-    assert_eq!(patch.data, vec![0x90]);
+    assert_eq!(patch.content, Content::Data(vec![0x90]));
     assert_eq!(patch.offset, 2);
 }
 
