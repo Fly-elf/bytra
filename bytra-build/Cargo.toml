@@ -11,6 +11,7 @@ proc-macro2 = "1.0.107"
 quote = "1.0.47"
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing"] }
 thiserror.workspace = true
+log.workspace = true
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }
 yara-x.workspace = true
 

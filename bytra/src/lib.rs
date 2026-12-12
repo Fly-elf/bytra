@@ -57,7 +57,44 @@
 //! [`Report`] what was written; [`Error`] what can fail. The patch file format is documented in
 //! [`bytra-build`].
 //!
+//! # Logging
+//!
+//! bytra reports what it does through the [`log`] facade and stays silent until the application
+//! installs a logger. To see it, install one and filter on `bytra`:
+//!
+//! ```text
+//! RUST_LOG=bytra=debug ./app
+//! ```
+//!
+//! - With [`env_logger`], call `env_logger::init()` at the start of `main`.
+//! - With [`tracing-subscriber`], call `tracing_subscriber::fmt::init()`: its default
+//!   `tracing-log` feature forwards `log` records to the subscriber.
+//!
+//! Filter by crate (`bytra=debug`) rather than setting a global level: the YARA-X engine that
+//! scans the target logs through `log` as well, and a bare `RUST_LOG=debug` buries bytra's lines
+//! under its output.
+//!
+//! | Level   | What bytra logs |
+//! |---------|-----------------|
+//! | `info`  | One line per [`Patcher::apply`]: the target, the output file or `in place`, and the patches requested. |
+//! | `debug` | The decisions behind a failure or a surprising result: slices found or dropped, segments and sections missing from a slice, hits found against hits expected, how the output was staged. |
+//! | `trace` | The flow, step by step: each scan, each write. |
+//!
+//! For example:
+//!
+//! ```text
+//! patching App into App-patched: disable-update-check
+//! ```
+//!
+//! There is no `warn` or `error` level: every failure is returned as an [`Error`], never logged.
+//! All log texts, `info` included, are meant for reading and may change in any release; do not parse
+//! them. To compile the levels out, use the `max_level_*` and `release_max_level_*` features of
+//! `log`.
+//!
 #![doc = concat!("[`bytra-build`]: https://docs.rs/bytra-build/", env!("CARGO_PKG_VERSION"), "/bytra_build/")]
+//! [`log`]: https://docs.rs/log
+//! [`env_logger`]: https://docs.rs/env_logger
+//! [`tracing-subscriber`]: https://docs.rs/tracing-subscriber
 mod api {
     mod patch;
     mod patcher;

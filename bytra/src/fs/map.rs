@@ -1,5 +1,7 @@
 use std::{fs::File, io, ops::Deref, path::Path};
 
+use log::trace;
+
 pub(crate) struct Map(memmap2::Mmap);
 
 impl Map {
@@ -7,7 +9,9 @@ impl Map {
         let file = File::open(path)?;
         // SAFETY: the mapping is read-only and the file must not change while it is mapped; bytra
         // only maps the target it is about to patch and writes after the last use of the map.
-        unsafe { memmap2::Mmap::map(&file) }.map(Self)
+        let map = unsafe { memmap2::Mmap::map(&file) }?;
+        trace!("mapped {} bytes of {}", map.len(), path.display());
+        Ok(Self(map))
     }
 }
 

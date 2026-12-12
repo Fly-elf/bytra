@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::ptr;
 
+use log::debug;
+
 use super::private::{Area, Scope, Select};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
@@ -66,6 +68,10 @@ pub(super) fn resolve(
                 let hits = match lookup(&scanned, variant.scope, index) {
                     Scan::Hits(hits) => hits,
                     Scan::Missing => {
+                        debug!(
+                            "{} on {}: scope absent from the slice",
+                            patch.name, slice.arch
+                        );
                         errors.push(fail(PatchErrorKind::ScopeMissing {
                             scope: area_text(&variant.scope.area),
                         }));
@@ -79,7 +85,12 @@ pub(super) fn resolve(
                     .map(|hit| hit.offset)
                     .collect();
                 let found = offsets.len();
+                debug!(
+                    "{} on {}: {found} hits, expected {:?}",
+                    patch.name, slice.arch, variant.matches
+                );
                 if found == 0 && (skip_unmatched || variant.skip_unmatched) {
+                    debug!("{} on {}: skipped, no match", patch.name, slice.arch);
                     entries.push(Entry {
                         patch: patch.name,
                         arch: slice.arch,
@@ -130,6 +141,7 @@ pub(super) fn resolve(
             }
         }
         if !applicable {
+            debug!("{}: not applicable, no slice selected", patch.name);
             errors.push(PatchError {
                 patch: patch.name,
                 arch: None,

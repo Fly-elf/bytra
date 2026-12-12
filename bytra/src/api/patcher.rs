@@ -8,9 +8,11 @@
 
 use std::path::PathBuf;
 
+use log::{debug, info, trace};
+
 use super::private::{Area, Scope};
 use super::resolve::{Scan, resolve};
-use super::{Patch, Report};
+use super::{Patch, Report, Status};
 use crate::scan::Rules;
 use crate::{Error, fs, macho};
 
@@ -97,6 +99,8 @@ impl Patcher {
     /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
     /// empty [`Report`].
     ///
+    /// Logs one `info` line per call, even when it then fails; see the [crate docs](crate#logging).
+    ///
     /// <div class="warning">
     ///
     /// Patching a signed binary invalidates its code signature, and macOS kills an arm64 process
@@ -148,9 +152,29 @@ impl Patcher {
 
         let mut unique: Vec<&Patch> = Vec::new();
         for patch in patches {
-            if !unique.contains(&patch) {
+            if unique.contains(&patch) {
+                debug!("dropping duplicate patch {}", patch.name);
+            } else {
                 unique.push(patch);
             }
+        }
+
+        let names = if unique.is_empty() {
+            "no patches".to_owned()
+        } else {
+            unique
+                .iter()
+                .map(|patch| patch.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match &self.out {
+            Some(out) => info!(
+                "patching {} into {}: {names}",
+                self.target.display(),
+                out.display()
+            ),
+            None => info!("patching {} in place: {names}", self.target.display()),
         }
 
         let map = fs::Map::open(&self.target).map_err(io(&self.target))?;
@@ -162,7 +186,19 @@ impl Patcher {
         let resolved = resolve(&unique, &slices, self.skip_unmatched, |scope, indices| {
             scan_scope(&map, &slices, scope, indices)
         })
+        .inspect_err(|errors| debug!("apply failed: {} patch errors", errors.len()))
         .map_err(Error::Patches)?;
+        let entries = resolved.report.entries();
+        let skipped = entries
+            .iter()
+            .filter(|entry| entry.status == Status::Skipped)
+            .count();
+        debug!(
+            "resolved {} entries ({} applied, {skipped} skipped), {} writes",
+            entries.len(),
+            entries.len() - skipped,
+            resolved.writes.len()
+        );
 
         let writes: Vec<(u64, &[u8])> = resolved
             .writes
@@ -179,6 +215,7 @@ impl Patcher {
             None => {
                 drop(map);
                 if !writes.is_empty() {
+                    debug!("writing {} patches in place", writes.len());
                     fs::write(&self.target, &writes).map_err(io(&self.target))?;
                 }
             }
@@ -189,6 +226,7 @@ impl Patcher {
 
 fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[usize]) -> Vec<Scan> {
     let rules = Rules::load(scope.rules);
+    trace!("scope scan over {} slices", indices.len());
     indices
         .iter()
         .map(|&index| {
@@ -197,20 +235,43 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
                 Area::Whole => vec![slice.range.clone()],
                 Area::Segments(names) => names
                     .iter()
-                    .filter_map(|name| slice.segment(name))
+                    .filter_map(|name| {
+                        let range = slice.segment(name);
+                        if range.is_none() {
+                            debug!("{} slice: segment {name} absent", slice.arch);
+                        }
+                        range
+                    })
                     .collect(),
                 Area::Sections(pairs) => pairs
                     .iter()
-                    .filter_map(|(segment, section)| slice.section(segment, section))
+                    .filter_map(|(segment, section)| {
+                        let range = slice.section(segment, section);
+                        if range.is_none() {
+                            debug!("{} slice: section {segment},{section} absent", slice.arch);
+                        }
+                        range
+                    })
                     .collect(),
             };
             if ranges.is_empty() {
+                debug!("{} slice: no listed segment or section present", slice.arch);
                 return Scan::Missing;
             }
             Scan::Hits(
                 ranges
                     .into_iter()
-                    .flat_map(|range| rules.scan(data, range))
+                    .flat_map(|range| {
+                        let hits = rules.scan(data, range.clone());
+                        trace!(
+                            "scanned {} slice {:#x}..{:#x}: {} hits",
+                            slice.arch,
+                            range.start,
+                            range.end,
+                            hits.len()
+                        );
+                        hits
+                    })
                     .collect(),
             )
         })

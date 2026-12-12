@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 yara-x.workspace = true
 thiserror.workspace = true
+log.workspace = true
 tempfile.workspace = true
 object = { version = "0.41.1", default-features = false, features = ["read_core", "macho"] }
 memmap2 = "0.9.12"

@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use log::trace;
+
 pub(crate) struct Rules(yara_x::Rules);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +12,7 @@ pub(crate) struct Hit {
 
 impl Rules {
     pub(crate) fn load(blob: &[u8]) -> Self {
+        trace!("loading rules blob of {} bytes", blob.len());
         match yara_x::Rules::deserialize(blob) {
             Ok(rules) => Self(rules),
             Err(error) => panic!(

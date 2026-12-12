@@ -12,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use log::{debug, info};
+
 use crate::codegen;
 use crate::config;
 use crate::diagnostic::Diagnostic;
@@ -24,6 +26,9 @@ use crate::patch::{self, PatchSet};
 /// cargo runs build scripts. The generated module and the compiled signatures go to `OUT_DIR`,
 /// and cargo is told to rerun the build script when the patch file changes. On error nothing is
 /// written. The patch file format is described in the [crate documentation](crate).
+///
+/// Logs one `info` line per call, with the patch file and `OUT_DIR`; see [Logging](crate#logging)
+/// to see it and the `debug` detail.
 ///
 /// # Errors
 ///
@@ -53,14 +58,25 @@ use crate::patch::{self, PatchSet};
 )]
 pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
     let path = path.as_ref();
+    match env::var_os("OUT_DIR") {
+        Some(out_dir) => info!(
+            "compiling {} into {}",
+            path.display(),
+            Path::new(&out_dir).display()
+        ),
+        None => info!("compiling {} (OUT_DIR not set)", path.display()),
+    }
     match build(path) {
         Ok(files) => {
             for file in files {
+                debug!("rerun-if-changed {}", file.display());
                 println!("cargo::rerun-if-changed={}", file.display());
             }
             Ok(())
         }
         Err(diagnostics) => {
+            debug!("compile failed with {} diagnostics", diagnostics.len());
+            debug!("rerun-if-changed {}", path.display());
             println!("cargo::rerun-if-changed={}", path.display());
             Err(Error { diagnostics })
         }
@@ -146,7 +162,9 @@ fn patch(patch: &patch::Patch) -> codegen::Patch {
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {
-    fs::write(path, contents).map_err(|error| io_diagnostic(path, &error))
+    fs::write(path, contents).map_err(|error| io_diagnostic(path, &error))?;
+    debug!("wrote {} ({} bytes)", path.display(), contents.len());
+    Ok(())
 }
 
 fn io_diagnostic(path: &Path, error: &io::Error) -> Vec<Diagnostic> {

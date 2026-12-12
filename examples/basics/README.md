@@ -4,7 +4,7 @@ Runnable examples of `bytra`, each patching the demo app in `demo/app.c` with th
 `patches.toml`. Each example is a binary in `src/bin/`. Run one from the workspace root:
 
 ```sh
-cargo run -p examples --bin basic
+cargo run -q --manifest-path examples/basics/Cargo.toml --bin basic
 ```
 
 | Example | Shows |

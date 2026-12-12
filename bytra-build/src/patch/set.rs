@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use log::{debug, trace};
+
 use super::{Patch, Scope, Variant};
 use crate::config;
 use crate::diagnostic::{Diagnostic, Location};
@@ -41,10 +43,15 @@ impl PatchSet {
                 .collect::<Vec<_>>()
         })?;
 
+        debug!("loaded {} patches", config.patches.len());
         let mut scopes: Vec<Scope> = Vec::new();
         let mut sources: Vec<Vec<RuleSource>> = Vec::new();
         let mut patches = Vec::with_capacity(config.patches.len());
         for def in config.patches {
+            trace!(
+                "patch {}: arch {:?}, area {:?}, locator signature",
+                def.name.value, def.arch, def.area
+            );
             let scope = match scopes
                 .iter()
                 .position(|s| s.arch == def.arch && s.area == def.area)
@@ -81,8 +88,16 @@ impl PatchSet {
             });
         }
 
+        for (index, (scope, rule_sources)) in scopes.iter().zip(&sources).enumerate() {
+            debug!(
+                "scope {index}: select {:?}, area {:?}, {} patches",
+                scope.arch,
+                scope.area,
+                rule_sources.len()
+            );
+        }
         let mut failures: Vec<(usize, Diagnostic)> = Vec::new();
-        for (scope, rule_sources) in scopes.iter_mut().zip(&sources) {
+        for (index, (scope, rule_sources)) in scopes.iter_mut().zip(&sources).enumerate() {
             let rules: Vec<_> = rule_sources
                 .iter()
                 .map(|rule| Rule {
@@ -91,7 +106,10 @@ impl PatchSet {
                 })
                 .collect();
             match rules::compile(&rules) {
-                Ok(blob) => scope.rules = blob,
+                Ok(blob) => {
+                    debug!("scope {index}: compiled rules, {} bytes", blob.len());
+                    scope.rules = blob;
+                }
                 Err(errors) => failures.extend(errors.iter().map(|error| {
                     let span = &rule_sources[error.rule].span;
                     (span.start, located(span, error.to_string()))

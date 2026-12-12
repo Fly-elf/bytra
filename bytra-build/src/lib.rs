@@ -155,6 +155,35 @@
 //! patches.toml:5:1: unknown key `macthes`
 //! ```
 //!
+//! # Logging
+//!
+//! [`compile`] logs through the [`log`] facade and is silent until `build.rs` installs a logger.
+//! With [`env_logger`], for instance:
+//!
+//! ```ignore
+//! fn main() -> Result<(), bytra_build::Error> {
+//!     env_logger::init();
+//!     bytra_build::compile("patches.toml")
+//! }
+//! ```
+//!
+//! ```text
+//! RUST_LOG=bytra_build=debug cargo build -vv
+//! ```
+//!
+//! | Level | Shows |
+//! |---|---|
+//! | `info` | one line per call: `compiling patches.toml into <OUT_DIR>` |
+//! | `debug` | what explains a failure: patches and scopes found, files written, diagnostics count |
+//! | `trace` | the flow: each patch parsed, each generated rule |
+//!
+//! Filter by crate, as above: the YARA compiler behind `bytra-build` also logs through `log`, and an
+//! unfiltered `debug` floods the output with its code generation. Cargo shows a build script's
+//! output only with `-vv`, or when the script fails. All log texts, `info` included, are meant for
+//! reading and may change in any release; do not parse them.
+//!
+//! [`env_logger`]: https://docs.rs/env_logger
+//! [`log`]: https://docs.rs/log
 //! [hex]: https://virustotal.github.io/yara-x/docs/writing_rules/hex-patterns/
 //! [text]: https://virustotal.github.io/yara-x/docs/writing_rules/text-patterns/
 //! [regex]: https://virustotal.github.io/yara-x/docs/writing_rules/regular-expressions/
