@@ -6,9 +6,29 @@ use super::{Patch, Report};
 use crate::scan::Rules;
 use crate::{Error, fs, macho};
 
+/// Applies patches to a Mach-O binary, in place or to a separate output file.
+///
+/// A builder: set the options, then call [`apply`](Patcher::apply). Nothing touches the
+/// filesystem before `apply`.
+///
+/// # Examples
+///
+/// ```no_run
+/// # mod patches {
+/// #   pub const DISABLE_UPDATE_CHECK: &bytra::Patch = &bytra::__private::leaf("a", &[]);
+/// # }
+/// use bytra::Patcher;
+///
+/// # fn main() -> Result<(), bytra::Error> {
+/// let report = Patcher::target("/Applications/App.app/Contents/MacOS/App")
+///     .out("App-patched")
+///     .apply(patches::DISABLE_UPDATE_CHECK)?;
+/// println!("{report:?}");
+/// # Ok(())
+/// # }
+/// ```
 #[must_use]
 #[derive(Debug, Clone)]
-#[expect(missing_docs, reason = "skeleton")]
 pub struct Patcher {
     target: PathBuf,
     out: Option<PathBuf>,
@@ -16,7 +36,22 @@ pub struct Patcher {
 }
 
 impl Patcher {
-    #[expect(missing_docs, reason = "skeleton")]
+    /// Starts a patcher for the binary at `path`, patched in place unless [`out`](Patcher::out) is set.
+    ///
+    /// The binary is a thin or fat 64-bit Mach-O file; slices of other kinds, such as 32-bit ones,
+    /// are ignored.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # mod patches {
+    /// #   pub const DISABLE_UPDATE_CHECK: &bytra::Patch = &bytra::__private::leaf("a", &[]);
+    /// # }
+    /// # fn main() -> Result<(), bytra::Error> {
+    /// bytra::Patcher::target("App").apply(patches::DISABLE_UPDATE_CHECK)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn target(path: impl Into<PathBuf>) -> Self {
         Self {
             target: path.into(),
@@ -25,20 +60,69 @@ impl Patcher {
         }
     }
 
-    #[expect(missing_docs, reason = "skeleton")]
+    /// Writes the patched binary to `path`, leaving the target untouched.
+    ///
+    /// An existing file at `path` is replaced. The result is built in a temporary file in `path`'s
+    /// directory and renamed over it, so `path` never holds a partial result; it gets the target's
+    /// permissions. On success `path` always exists, a plain copy of the target when no patch
+    /// writes anything.
     pub fn out(mut self, path: impl Into<PathBuf>) -> Self {
         self.out = Some(path.into());
         self
     }
 
-    #[expect(missing_docs, reason = "skeleton")]
+    /// Skips a slice where a patch's signature has no match, instead of failing.
+    ///
+    /// Applies to every patch; a patch can also ask for it alone in the patch file. Other failures
+    /// stay errors, a match count that [`Matches`](crate::Matches) does not allow included. A
+    /// skipped slice appears in the [`Report`] as [`Status::Skipped`](crate::Status::Skipped):
+    /// check it, or a signature broken by a new build of the target goes unnoticed.
     pub fn skip_unmatched(mut self) -> Self {
         self.skip_unmatched = true;
         self
     }
 
-    #[expect(clippy::missing_errors_doc, reason = "skeleton")]
-    #[expect(missing_docs, reason = "skeleton")]
+    /// Resolves every patch against the target, then writes them all, or nothing if any fails.
+    ///
+    /// Takes one [`Patch`] or any collection of them; a patch passed twice is applied once. Each
+    /// patch is applied to every slice its arch selects, and must match there as its
+    /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
+    /// empty [`Report`].
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Io`] when a file cannot be read or written: the target when opening it or
+    ///   writing it in place, the [`out`](Patcher::out) file when producing it.
+    /// - [`Error::Format`] when the target is not a Mach-O file or is malformed.
+    /// - [`Error::Patches`] with every patch failure; nothing has been written.
+    ///
+    /// Only an I/O error while writing in place can leave the target partly patched.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the signatures compiled into the patches cannot be loaded, which means the
+    /// generated files are corrupt or were produced by a different version of `bytra-build`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # mod patches {
+    /// #   pub const DISABLE_UPDATE_CHECK: &bytra::Patch = &bytra::__private::leaf("a", &[]);
+    /// # }
+    /// # fn main() {
+    /// use bytra::{Error, Patcher};
+    ///
+    /// match Patcher::target("App").apply(patches::DISABLE_UPDATE_CHECK) {
+    ///     Ok(report) => println!("{} entries", report.entries().len()),
+    ///     Err(Error::Patches(errors)) => {
+    ///         for error in errors {
+    ///             eprintln!("{error}");
+    ///         }
+    ///     }
+    ///     Err(other) => eprintln!("{other}"),
+    /// }
+    /// # }
+    /// ```
     pub fn apply<'p>(self, patches: impl IntoIterator<Item = &'p Patch>) -> Result<Report, Error> {
         let io = |path: &PathBuf| {
             let path = path.clone();

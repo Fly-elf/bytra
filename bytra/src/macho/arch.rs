@@ -73,9 +73,12 @@ impl Arch {
     }
 }
 
+/// The CPU family of an [`Arch`]; generated code selects slices by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
+    /// Every ARM64 subtype.
     Arm64,
+    /// Every x86-64 subtype.
     X86_64,
 }
 
