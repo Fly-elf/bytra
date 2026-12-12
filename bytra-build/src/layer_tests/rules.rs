@@ -673,6 +673,70 @@ fn cut_rejects_two_patterns_in_the_chosen_rule_of_a_file() {
 }
 
 #[test]
+fn parse_reports_lexical_and_literal_errors_as_syntax_errors_at_the_token() {
+    let cases = [
+        (
+            "rule a { condition: 99999999999999999999 == 1 }",
+            "99999999999999999999",
+        ),
+        ("rule a { strings: $a = \"x\\q\" condition: $a }", "\\q"),
+        ("rule a { strings: $a = /x/q condition: $a }", "q c"),
+    ];
+    for (source, token) in cases {
+        let errors = parse_errors(source);
+
+        assert_eq!(errors.len(), 1, "source {source:?}: {errors:?}");
+        assert!(matches!(errors[0].kind, CutErrorKind::Syntax(_)));
+        let span = span_of(source, token);
+        let expected = if token == "q c" {
+            span.start..span.start + 1
+        } else {
+            span
+        };
+        assert_eq!(errors[0].span, Some(expected), "source {source:?}");
+    }
+}
+
+#[test]
+fn cut_checks_global_before_private_before_the_pattern_count() {
+    let cases = [
+        (
+            "private global rule a { condition: true }",
+            CutErrorKind::Global,
+        ),
+        ("global rule a { condition: true }", CutErrorKind::Global),
+        (
+            "private rule a { strings: $a = { 01 } $b = { 02 } condition: $a }",
+            CutErrorKind::Private,
+        ),
+    ];
+    for (source, kind) in cases {
+        let start = source.find("rule a").unwrap() + "rule ".len();
+
+        assert_eq!(
+            cut_err(source, None),
+            err(Some(start..start + 1), kind),
+            "source {source:?}"
+        );
+    }
+}
+
+#[test]
+fn cut_keeps_the_whitespace_between_the_keyword_and_the_identifier() {
+    let source = "rule\n\t  spaced\t{ strings: $a = { 01 } condition: $a }";
+
+    let cut = cut_ok(source, None, "gen");
+
+    assert_eq!(
+        cut.text,
+        "rule\n\t  gen\t{ strings: $a = { 01 } condition: $a }"
+    );
+    let at = |needle: &str| cut.text.find(needle).unwrap();
+    assert_eq!(cut.source_offset(at("{")), source.find('{').unwrap());
+    assert_eq!(cut.source_offset(at("gen")), source.find("spaced").unwrap());
+}
+
+#[test]
 fn cut_error_displays_its_kind() {
     let source = "rule empty { condition: true }";
 
