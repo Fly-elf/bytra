@@ -39,6 +39,7 @@ pub(crate) struct ConfigError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum ConfigErrorKind {
     #[error("{0}")]
     Syntax(String),
@@ -65,8 +66,10 @@ pub(crate) enum ConfigErrorKind {
     BadHex { key: &'static str, reason: String },
     #[error("`matches` must be at least 1")]
     ZeroMatches,
-    #[error("`segment` and `section` exclude each other")]
-    AreaConflict,
+    #[error("`segment` lists `{segment}` and its section `{segment},{section}`")]
+    AreaOverlap { segment: String, section: String },
+    #[error("`segment` lists `{0}` twice")]
+    AreaDuplicate(String),
     #[error("unknown arch `{0}`")]
     UnknownArch(String),
     #[error("`{0}` is a setting, not a patch name")]

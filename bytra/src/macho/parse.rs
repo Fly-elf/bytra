@@ -14,15 +14,18 @@ use crate::error::Malformed;
 pub(crate) struct Slice {
     pub(crate) arch: Arch,
     pub(crate) range: Range<usize>,
+    #[expect(dead_code, reason = "skeleton")]
     segments: Vec<Segment>,
 }
 
+#[expect(dead_code, reason = "skeleton")]
 struct Segment {
     name: String,
     range: Range<usize>,
     sections: Vec<Section>,
 }
 
+#[expect(dead_code, reason = "skeleton")]
 struct Section {
     name: String,
     range: Range<usize>,
@@ -172,6 +175,7 @@ impl Slice {
         }
     }
 
+    #[expect(dead_code, reason = "skeleton")]
     pub(crate) fn segment(&self, name: &str) -> Option<Range<usize>> {
         self.segments
             .iter()
@@ -179,6 +183,7 @@ impl Slice {
             .map(|s| s.range.clone())
     }
 
+    #[expect(dead_code, reason = "skeleton")]
     pub(crate) fn section(&self, segment: &str, section: &str) -> Option<Range<usize>> {
         self.segments
             .iter()

@@ -139,16 +139,17 @@ fn module(set: &PatchSet) -> codegen::Module {
                 }
                 Some(config::Arch::X86_64h) => codegen::Select::Subtype(codegen::Subtype::X86_64h),
             },
-            area: match &scope.area {
-                None => codegen::Area::Whole,
-                Some(config::Area::Segments(segments)) => codegen::Area::Segments(segments.clone()),
-                Some(config::Area::Sections(sections)) => codegen::Area::Sections(sections.clone()),
-            },
+            area: area(&scope.area),
             rules_file: format!("scope_{index}.yarac"),
         })
         .collect();
     let patches = set.patches().iter().map(patch).collect();
     codegen::Module { scopes, patches }
+}
+
+#[expect(unused_variables, reason = "skeleton")]
+fn area(places: &[config::Place]) -> codegen::Area {
+    todo!()
 }
 
 fn patch(patch: &patch::Patch) -> codegen::Patch {

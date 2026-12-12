@@ -251,16 +251,9 @@ fn lookup<'s>(scanned: &'s [Scanned], scope: &Scope, slice: usize) -> &'s Scan {
     &entry.results[position]
 }
 
+#[expect(unused_variables, reason = "skeleton")]
 fn area_text(area: &Area) -> String {
-    match area {
-        Area::Whole => "(whole slice)".to_owned(),
-        Area::Segments(names) => names.join(" | "),
-        Area::Sections(pairs) => pairs
-            .iter()
-            .map(|(segment, section)| format!("{segment},{section}"))
-            .collect::<Vec<_>>()
-            .join(" | "),
-    }
+    todo!()
 }
 
 // `start` is signed: a negative hit-relative offset can reach below the file.

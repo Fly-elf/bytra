@@ -4,7 +4,7 @@ use toml::de::DeValue;
 
 use super::{error_at, wrong_type};
 use crate::{
-    config::{Arch, Area, Matches},
+    config::{Arch, Matches, Place},
     error::{ConfigError, ConfigErrorKind},
 };
 
@@ -25,6 +25,7 @@ pub(super) fn parse_arch(text: &str, span: Range<usize>) -> Result<Arch, ConfigE
 }
 
 /// A string or a non-empty array of strings, each checked by `item`.
+#[expect(dead_code, reason = "skeleton")]
 fn one_or_many<T>(
     value: &DeValue<'_>,
     span: Range<usize>,
@@ -48,30 +49,12 @@ fn one_or_many<T>(
     }
 }
 
-pub(super) fn segments(value: &DeValue<'_>, span: Range<usize>) -> Result<Area, ConfigError> {
-    one_or_many(
-        value,
-        span,
-        "segment",
-        "a string or an array of strings",
-        |s| Some(s.to_owned()),
-    )
-    .map(Area::Segments)
-}
-
-pub(super) fn sections(value: &DeValue<'_>, span: Range<usize>) -> Result<Area, ConfigError> {
-    one_or_many(
-        value,
-        span,
-        "section",
-        "a \"SEGMENT,section\" string or an array of them",
-        |s| {
-            let (segment, section) = s.split_once(',')?;
-            let valid = !segment.is_empty() && !section.is_empty() && !section.contains(',');
-            valid.then(|| (segment.to_owned(), section.to_owned()))
-        },
-    )
-    .map(Area::Sections)
+#[expect(unused_variables, reason = "skeleton")]
+pub(super) fn parse_segment(
+    value: &DeValue<'_>,
+    span: Range<usize>,
+) -> Result<Vec<Place>, ConfigError> {
+    todo!()
 }
 
 pub(super) fn parse_offset(value: &DeValue<'_>, span: Range<usize>) -> Result<i64, ConfigError> {

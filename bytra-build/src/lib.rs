@@ -427,6 +427,8 @@ mod codegen {
     mod model;
 
     pub(crate) use generate::generate;
+    #[expect(unused_imports, reason = "skeleton")]
+    pub(crate) use model::Place;
     pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
 }
 
@@ -435,7 +437,7 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, Area, Config, Content, Matches, PatchDef, Settings, Signature, Spanned, Value,
+        Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
     };
     pub(crate) use parse::parse;
 }

@@ -11,7 +11,7 @@ use super::files::Files;
 use super::place::{Places, locate};
 use super::signature::{self, RuleSource, Yars};
 use super::{Patch, Scope, Variant};
-use crate::config::{self, Arch, Area, Config, Content, PatchDef, Signature, Spanned, Value};
+use crate::config::{self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value};
 use crate::diagnostic::Diagnostic;
 
 pub(crate) struct PatchSet {
@@ -170,7 +170,7 @@ impl<'a> Build<'a> {
         });
     }
 
-    fn scope_of(&mut self, arch: Option<Arch>, area: Option<Area>) -> usize {
+    fn scope_of(&mut self, arch: Option<Arch>, area: Vec<Place>) -> usize {
         if let Some(index) = self
             .scopes
             .iter()

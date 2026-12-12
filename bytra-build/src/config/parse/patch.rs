@@ -4,22 +4,20 @@ use toml::de::{DeTable, DeValue};
 
 use super::{
     error_at, in_file_order,
-    scalar::{parse_arch, parse_matches, parse_offset, sections, segments},
+    scalar::{parse_arch, parse_matches, parse_offset, parse_segment},
     string,
     value::{parse_asm_value, parse_data_value, parse_signature_value},
     wrong_type,
 };
 use crate::{
-    config::{Arch, Area, Content, Matches, PatchDef, Signature, Spanned as Located, Value},
+    config::{Arch, Content, Matches, PatchDef, Place, Signature, Spanned as Located, Value},
     error::{ConfigError, ConfigErrorKind},
 };
 
 struct Fields {
     description: Option<String>,
     arch: Option<Arch>,
-    area: Option<Area>,
-    segment_key: Option<Range<usize>>,
-    section_key: Option<Range<usize>>,
+    area: Vec<Place>,
     signature: Option<Signature>,
     offset: i64,
     data: Option<Value<Vec<u8>>>,
@@ -47,9 +45,7 @@ fn read_fields(table: &DeTable<'_>, errors: &mut Vec<ConfigError>) -> Fields {
     let mut fields = Fields {
         description: None,
         arch: None,
-        area: None,
-        segment_key: None,
-        section_key: None,
+        area: Vec::new(),
         signature: None,
         offset: 0,
         data: None,
@@ -76,14 +72,7 @@ fn read_fields(table: &DeTable<'_>, errors: &mut Vec<ConfigError>) -> Fields {
                     .and_then(|s| parse_arch(s, span))
                     .map(|a| fields.arch = Some(a)),
             ),
-            "segment" => {
-                fields.segment_key = Some(key.span());
-                push(segments(value, span).map(|a| fields.area = Some(a)));
-            }
-            "section" => {
-                fields.section_key = Some(key.span());
-                push(sections(value, span).map(|a| fields.area = Some(a)));
-            }
+            "segment" => push(parse_segment(value, span).map(|a| fields.area = a)),
             "signature" => {
                 push(parse_signature_value(value, span).map(|s| fields.signature = Some(s)));
             }
@@ -116,9 +105,6 @@ fn check_fields(
     table: &DeTable<'_>,
     errors: &mut Vec<ConfigError>,
 ) {
-    if let (Some(_), Some(span)) = (&fields.segment_key, &fields.section_key) {
-        errors.push(error_at(span.clone(), ConfigErrorKind::AreaConflict));
-    }
     if !table.contains_key("signature") {
         errors.push(error_at(
             name.span.clone(),

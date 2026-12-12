@@ -231,29 +231,7 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
         .iter()
         .map(|&index| {
             let slice = &slices[index];
-            let ranges: Vec<_> = match &scope.area {
-                Area::Whole => vec![slice.range.clone()],
-                Area::Segments(names) => names
-                    .iter()
-                    .filter_map(|name| {
-                        let range = slice.segment(name);
-                        if range.is_none() {
-                            debug!("{} slice: segment {name} absent", slice.arch);
-                        }
-                        range
-                    })
-                    .collect(),
-                Area::Sections(pairs) => pairs
-                    .iter()
-                    .filter_map(|(segment, section)| {
-                        let range = slice.section(segment, section);
-                        if range.is_none() {
-                            debug!("{} slice: section {segment},{section} absent", slice.arch);
-                        }
-                        range
-                    })
-                    .collect(),
-            };
+            let ranges = area_ranges(slice, &scope.area);
             if ranges.is_empty() {
                 debug!("{} slice: no listed segment or section present", slice.arch);
                 return Scan::Missing;
@@ -276,4 +254,9 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
             )
         })
         .collect()
+}
+
+#[expect(unused_variables, reason = "skeleton")]
+fn area_ranges(slice: &macho::Slice, area: &Area) -> Vec<std::ops::Range<usize>> {
+    todo!()
 }

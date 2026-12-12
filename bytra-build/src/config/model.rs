@@ -17,7 +17,7 @@ pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
     pub(crate) arch: Option<Arch>,
-    pub(crate) area: Option<Area>,
+    pub(crate) area: Vec<Place>,
     pub(crate) signature: Signature,
     pub(crate) offset: i64,
     pub(crate) content: Content,
@@ -57,9 +57,10 @@ pub(crate) enum Arch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Area {
-    Segments(Vec<String>),
-    Sections(Vec<(String, String)>),
+#[expect(dead_code, reason = "skeleton")]
+pub(crate) enum Place {
+    Segment(String),
+    Section(String, String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

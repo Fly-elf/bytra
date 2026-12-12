@@ -125,17 +125,9 @@ fn select(select: &Select) -> TokenStream {
     }
 }
 
+#[expect(unused_variables, reason = "skeleton")]
 fn area(area: &Area) -> TokenStream {
-    match area {
-        Area::Whole => quote!(::bytra::__private::Area::Whole),
-        Area::Segments(segments) => {
-            quote!(::bytra::__private::Area::Segments(&[#(#segments),*]))
-        }
-        Area::Sections(sections) => {
-            let pairs = sections.iter().map(|(seg, sect)| quote!((#seg, #sect)));
-            quote!(::bytra::__private::Area::Sections(&[#(#pairs),*]))
-        }
-    }
+    todo!()
 }
 
 fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
