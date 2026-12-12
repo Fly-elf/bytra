@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     ops::Range,
     path::{Path, PathBuf},
@@ -43,6 +43,20 @@ struct AsmStub {
     text: String,
     span: Range<usize>,
     file: Option<usize>,
+}
+
+#[derive(Default)]
+struct Failures {
+    list: Vec<Diagnostic>,
+    files: HashSet<usize>,
+}
+
+impl Failures {
+    fn file(&mut self, index: usize, failure: Diagnostic) {
+        if self.files.insert(index) {
+            self.list.push(failure);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -122,7 +136,7 @@ impl PatchSet {
             source: &source,
             files: &files,
         };
-        let mut failures: Vec<Diagnostic> = Vec::new();
+        let mut failures = Failures::default();
         let mut yars: HashMap<usize, Option<YarFile<'_>>> = HashMap::new();
         for index in reads.iter().filter_map(|(signature, _)| *signature) {
             yars.entry(index)
@@ -170,12 +184,12 @@ impl PatchSet {
                     match files.bytes(index) {
                         Ok([]) => {
                             let message = format!("`{}` is empty", files.path(index).display());
-                            failures.push(at(places.value(&path.span), message));
+                            failures.file(index, at(places.value(&path.span), message));
                             Vec::new()
                         }
                         Ok(bytes) => bytes.to_vec(),
                         Err(message) => {
-                            failures.push(at(places.value(&path.span), message));
+                            failures.file(index, at(places.value(&path.span), message));
                             Vec::new()
                         }
                     }
@@ -190,7 +204,7 @@ impl PatchSet {
                             match files.text(index) {
                                 Ok(text) => Some((text.to_owned(), path.span, Some(index))),
                                 Err(message) => {
-                                    failures.push(at(places.value(&path.span), message));
+                                    failures.file(index, at(places.value(&path.span), message));
                                     None
                                 }
                             }
@@ -247,7 +261,7 @@ impl PatchSet {
                     debug!("scope {index}: compiled rules, {} bytes", blob.len());
                     scope.rules = blob;
                 }
-                Err(errors) => failures.extend(errors.iter().map(|error| {
+                Err(errors) => failures.list.extend(errors.iter().map(|error| {
                     let rule = &rule_sources[error.rule];
                     let location = match &rule.kind {
                         RuleKind::Pattern(_) => places.value(&rule.span),
@@ -278,7 +292,7 @@ impl PatchSet {
                 at(location, error.to_string())
             };
             match asm::llc_path() {
-                Err(error) => failures.push(place(&error, &stubs[0])),
+                Err(error) => failures.list.push(place(&error, &stubs[0])),
                 Ok(llc) => {
                     debug!("llc at {}", llc.display());
                     'isas: for isa in [Isa::Arm64, Isa::X86_64] {
@@ -309,10 +323,10 @@ impl PatchSet {
                                 for error in &errors {
                                     match error.stub {
                                         Some(index) => {
-                                            failures.push(place(error, group[index]));
+                                            failures.list.push(place(error, group[index]));
                                         }
                                         None => {
-                                            failures.push(place(error, &stubs[0]));
+                                            failures.list.push(place(error, &stubs[0]));
                                             break 'isas;
                                         }
                                     }
@@ -324,7 +338,7 @@ impl PatchSet {
             }
         }
 
-        if !failures.is_empty() {
+        if !failures.list.is_empty() {
             let rank = |path: &Path| {
                 if path == root {
                     0
@@ -335,10 +349,11 @@ impl PatchSet {
                         .map_or(0, |i| i + 1)
                 }
             };
+            let mut failures = failures.list;
             failures.sort_by_key(|d| {
                 d.location
                     .as_ref()
-                    .map(|l| (rank(&l.path), l.line, l.column))
+                    .map_or((usize::MAX, 0, 0), |l| (rank(&l.path), l.line, l.column))
             });
             let mut unique: Vec<Diagnostic> = Vec::with_capacity(failures.len());
             for failure in failures {
@@ -443,16 +458,12 @@ fn at(location: Location, message: String) -> Diagnostic {
     }
 }
 
-fn parse_yar<'a>(
-    places: Places<'a>,
-    index: usize,
-    failures: &mut Vec<Diagnostic>,
-) -> Option<YarFile<'a>> {
+fn parse_yar<'a>(places: Places<'a>, index: usize, failures: &mut Failures) -> Option<YarFile<'a>> {
     let text = places.files.text(index).ok()?;
     match YarFile::parse(text) {
         Ok(yar) => Some(yar),
         Err(errors) => {
-            failures.extend(errors.iter().map(|error| {
+            failures.list.extend(errors.iter().map(|error| {
                 let offset = error.span.as_ref().map_or(0, |span| span.start);
                 at(places.in_file(index, offset), error.to_string())
             }));
@@ -480,7 +491,7 @@ fn rule_source(
     signature: Signature,
     file: Option<usize>,
     ident: &str,
-    failures: &mut Vec<Diagnostic>,
+    failures: &mut Failures,
 ) -> Option<RuleSource> {
     let ident = ident.to_owned();
     match signature {
@@ -491,6 +502,11 @@ fn rule_source(
         }),
         Signature::Rule(text) => {
             let inside = |offset| places.in_value(&text.span, &text.value, offset);
+            // The config keeps only the string; an unplaced error goes to its table's `{`.
+            let table_start = places.source[..text.span.start]
+                .rfind('{')
+                .unwrap_or(text.span.start);
+            let table = table_start..text.span.end;
             let cut = match YarFile::parse(&text.value) {
                 Ok(yar) => yar.cut(None, &ident).map_err(|error| vec![error]),
                 Err(errors) => Err(errors),
@@ -505,10 +521,10 @@ fn rule_source(
                     },
                 }),
                 Err(errors) => {
-                    failures.extend(
+                    failures.list.extend(
                         errors
                             .iter()
-                            .map(|error| cut_failure(error, &text.span, places, inside)),
+                            .map(|error| cut_failure(error, &table, places, inside)),
                     );
                     None
                 }
@@ -517,7 +533,7 @@ fn rule_source(
         Signature::File { path, rule } => {
             let index = file.expect("signature files are read before the patches");
             if let Err(message) = places.files.text(index) {
-                failures.push(at(places.value(&path.span), message));
+                failures.file(index, at(places.value(&path.span), message));
                 return None;
             }
             let yar = yars.get(&index)?.as_ref()?;
@@ -531,9 +547,11 @@ fn rule_source(
                     },
                 }),
                 Err(error) => {
-                    failures.push(cut_failure(&error, &path.span, places, |offset| {
-                        places.in_file(index, offset)
-                    }));
+                    failures
+                        .list
+                        .push(cut_failure(&error, &path.span, places, |offset| {
+                            places.in_file(index, offset)
+                        }));
                     None
                 }
             }
