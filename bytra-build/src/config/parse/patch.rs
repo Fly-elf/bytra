@@ -125,11 +125,35 @@ fn check_fields(
     table: &DeTable<'_>,
     errors: &mut Vec<ConfigError>,
 ) {
-    if !table.contains_key("signature") {
-        errors.push(error_at(
-            name.span.clone(),
-            ConfigErrorKind::MissingKey("signature"),
-        ));
+    let keys = in_file_order(table);
+    let locators: Vec<_> = keys
+        .iter()
+        .filter(|(key, _)| matches!(key.get_ref().as_ref(), "signature" | "address"))
+        .collect();
+    match locators.as_slice() {
+        [] => errors.push(error_at(name.span.clone(), ConfigErrorKind::MissingLocator)),
+        [_, (second, _), ..] => {
+            errors.push(error_at(second.span(), ConfigErrorKind::LocatorConflict))
+        }
+        _ => {}
+    }
+    if let Some((address, _)) = keys.iter().find(|(key, _)| key.get_ref() == "address") {
+        if fields.arch.is_none() && !table.contains_key("arch") {
+            errors.push(error_at(address.span(), ConfigErrorKind::AddressNeedsArch));
+        }
+        for (key, _) in &keys {
+            let excluded = match key.get_ref().as_ref() {
+                "offset" => "offset",
+                "segment" => "segment",
+                "matches" => "matches",
+                "skip_unmatched" => "skip_unmatched",
+                _ => continue,
+            };
+            errors.push(error_at(
+                key.span(),
+                ConfigErrorKind::AddressExcludes(excluded),
+            ));
+        }
     }
     match fields.content_keys.as_slice() {
         [] => errors.push(error_at(name.span.clone(), ConfigErrorKind::MissingContent)),

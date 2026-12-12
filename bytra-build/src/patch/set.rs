@@ -12,7 +12,7 @@ use super::place::{Places, locate};
 use super::signature::{self, RuleSource, Yars};
 use super::{Locator, Patch, Scope, Variant};
 use crate::config::{self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
     patches: Vec<Patch>,
@@ -32,6 +32,7 @@ struct Build<'a> {
     sources: Vec<Vec<RuleSource>>,
     patches: Vec<Patch>,
     stubs: Vec<AsmStub>,
+    expects: Vec<(usize, Location)>,
     warnings: Vec<Diagnostic>,
 }
 
@@ -59,6 +60,7 @@ impl PatchSet {
             &mut build.patches,
             &mut build.failures,
         );
+        build.warn_short_expects();
         build.finish(&files)
     }
 
@@ -70,7 +72,6 @@ impl PatchSet {
         &self.scopes
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn warnings(&self) -> &[Diagnostic] {
         &self.warnings
     }
@@ -153,6 +154,7 @@ impl<'a> Build<'a> {
             sources: Vec::new(),
             patches: Vec::new(),
             stubs: Vec::new(),
+            expects: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -206,18 +208,42 @@ impl<'a> Build<'a> {
         });
     }
 
-    #[expect(unused_variables, reason = "skeleton")]
     fn address(&mut self, patch: &str, address: Spanned<u64>) -> Locator {
-        todo!()
+        debug!("patch {patch}: locator address {:#x}", address.value);
+        Locator::Address(address.value)
     }
 
-    #[expect(unused_variables, reason = "skeleton")]
     fn expect(
         &mut self,
         value: Option<Spanned<Value<Vec<u8>>>>,
         file: Option<usize>,
     ) -> Option<Vec<u8>> {
-        todo!()
+        let Spanned { value, span } = value?;
+        self.expects
+            .push((self.patches.len(), self.places.value(&span)));
+        Some(match value {
+            Value::Inline(bytes) => bytes,
+            Value::File(path) => {
+                let index = file.expect("expect files are read before the patches");
+                content::file_data(self.places, &mut self.failures, index, &path)
+            }
+        })
+    }
+
+    fn warn_short_expects(&mut self) {
+        for (patch, location) in self.expects.drain(..) {
+            let variant = &self.patches[patch].variants[0];
+            let expect = variant.expect.as_ref().map_or(0, Vec::len);
+            if expect < variant.data.len() {
+                self.warnings.push(at(
+                    location,
+                    format!(
+                        "`expect` is {expect} bytes, shorter than the {} bytes written",
+                        variant.data.len()
+                    ),
+                ));
+            }
+        }
     }
 
     fn scope_of(&mut self, arch: Option<Arch>, area: Vec<Place>) -> usize {

@@ -442,7 +442,7 @@ mod codegen {
 
     pub(crate) use generate::generate;
     pub(crate) use model::{
-        Area, Family, Locator, Module, Patch, Place, Scope, Select, Subtype, Variant,
+        Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
     };
 }
 
