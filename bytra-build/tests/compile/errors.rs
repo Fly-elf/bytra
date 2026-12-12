@@ -180,3 +180,20 @@ fn nothing_is_written_when_there_are_diagnostics() {
         );
     }
 }
+
+#[test]
+fn a_failed_write_is_an_io_error_naming_the_file() {
+    let krate = Crate::with_config("");
+    let blocked = krate.bytra_dir().join("patches.rs");
+    std::fs::create_dir_all(&blocked).unwrap();
+
+    let outcome = krate.compile(CONFIG);
+
+    let lines = outcome.unwrap_err().lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let prefix = format!("{}: ", blocked.display());
+    let reason = lines[0]
+        .strip_prefix(&prefix)
+        .unwrap_or_else(|| panic!("does not name {}: {}", blocked.display(), lines[0]));
+    assert!(!reason.trim().is_empty(), "{}", lines[0]);
+}

@@ -204,9 +204,14 @@ impl Failure {
     }
 }
 
-/// `src` without whitespace: formatting-independent substring checks.
+/// `src` without whitespace and without the trailing commas a formatter adds before a closing
+/// delimiter: formatting-independent substring checks.
 pub fn squeeze(src: &str) -> String {
-    src.split_whitespace().collect()
+    let squeezed: String = src.split_whitespace().collect();
+    squeezed
+        .replace(",)", ")")
+        .replace(",]", "]")
+        .replace(",}", "}")
 }
 
 /// Every string literal of `squeezed` that follows `prefix` (e.g. `rule:"`), in order.
