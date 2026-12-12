@@ -49,13 +49,15 @@ pub struct Entry {
     pub status: Status,
 }
 
-/// Whether a patch was written to a slice or skipped.
+/// Whether a patch was written to a slice, skipped or found already applied.
 ///
 /// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Status {
     /// The patch was written at every match it selects.
+    ///
+    /// With `expect`, a write already holding the content is not counted.
     Applied {
         /// How many matches were written: 1 for [`Matches::First`](crate::Matches::First).
         matches: usize,
@@ -64,6 +66,9 @@ pub enum Status {
     /// [`Patcher::skip_unmatched`](crate::Patcher::skip_unmatched) or by the patch itself; nothing
     /// was written.
     Skipped,
-    #[expect(missing_docs, reason = "skeleton")]
+    /// Every write already holds the patch's content; nothing was written.
+    ///
+    /// Detected only for patches that set `expect`, so applying one twice reports this the
+    /// second time.
     AlreadyApplied,
 }
