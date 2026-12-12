@@ -31,6 +31,10 @@ use crate::patch::{self, PatchSet};
 /// On error nothing is written. The patch file format is described in the
 /// [crate documentation](crate).
 ///
+/// A patch whose `expect` is shorter than what it writes does not fail the build: `compile`
+/// prints a `cargo::warning=` line for it, at the `expect` value, see
+/// [Checking the bytes first](crate#checking-the-bytes-first).
+///
 /// Logs one `info` line per call, with the patch file and `OUT_DIR`; see [Logging](crate#logging)
 /// to see it and the `debug` detail.
 ///

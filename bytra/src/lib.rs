@@ -1,7 +1,8 @@
 //! Patches Mach-O binaries at byte signatures, from patches declared in TOML and compiled at build time.
 //!
-//! Each patch locates its bytes by a signature rather than a fixed address, so it keeps working when
-//! a new build of the target moves code around. The patches live in a TOML file that
+//! A patch usually locates its bytes by a signature rather than a fixed address, so it keeps working
+//! when a new build of the target moves code around; it can also name an address, and check the
+//! bytes there before writing. The patches live in a TOML file that
 //! [`bytra-build`] compiles from your build script; [`include_patches!`] turns them into one
 //! constant per patch, and a [`Patcher`] applies them to a thin or fat 64-bit Mach-O file, to every
 //! arm64 and x86-64 slice the patch selects.
@@ -54,7 +55,7 @@
 //! ```
 //!
 //! [`Patcher`] covers writing in place or to another file and tolerating missing matches;
-//! [`Report`] what was written; [`Error`] what can fail. The patch file format is documented in
+//! [`Report`] what was written, or found already written; [`Error`] what can fail. The patch file format is documented in
 //! [`bytra-build`].
 //!
 //! # Logging
@@ -86,7 +87,8 @@
 //! patching App into App-patched: disable-update-check
 //! ```
 //!
-//! There is no `warn` or `error` level: every failure is returned as an [`Error`], never logged.
+//! `warn` is used once: for a write at an `address` that runs past the end of its segment, which is
+//! still made. There is no `error` level: every failure is returned as an [`Error`], never logged.
 //! All log texts, `info` included, are meant for reading and may change in any release; do not parse
 //! them. To compile the levels out, use the `max_level_*` and `release_max_level_*` features of
 //! `log`.

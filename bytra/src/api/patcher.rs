@@ -99,6 +99,9 @@ impl Patcher {
     /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
     /// empty [`Report`].
     ///
+    /// Applying patches to a file they already patched is safe for a patch that sets `expect`: it
+    /// reports [`Status::AlreadyApplied`](crate::Status::AlreadyApplied) and writes nothing.
+    ///
     /// Logs one `info` line per call, even when it then fails; see the [crate docs](crate#logging).
     ///
     /// <div class="warning">

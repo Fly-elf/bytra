@@ -3,7 +3,8 @@ use crate::macho::Arch;
 /// What [`Patcher::apply`](crate::Patcher::apply) did: one [`Entry`] per patch and selected slice.
 ///
 /// With [`skip_unmatched`](crate::Patcher::skip_unmatched), a signature that no longer matches
-/// shows up here only, as [`Status::Skipped`].
+/// shows up here only, as [`Status::Skipped`]. Applying a patch that sets `expect` a second time
+/// shows [`Status::AlreadyApplied`].
 ///
 /// # Examples
 ///
@@ -45,7 +46,7 @@ pub struct Entry {
     pub patch: &'static str,
     /// The slice's architecture.
     pub arch: Arch,
-    /// Whether the patch was written to the slice or skipped.
+    /// Whether the patch was written to the slice, skipped or found already applied.
     pub status: Status,
 }
 
