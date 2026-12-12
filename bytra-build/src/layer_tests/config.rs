@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use crate::config::{Arch, Area, Config, Content, Matches, PatchDef, Spanned, parse};
+use crate::config::{
+    Arch, Area, Config, Content, Matches, PatchDef, Signature, Spanned, Value, parse,
+};
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
 const SIG: &str = r#"signature = "48 89""#;
@@ -92,16 +94,23 @@ fn assert_key_span(src: &str, span: &Range<usize>, key: &str) {
     assert_eq!(src.get(span.clone()), Some(key), "span {span:?}");
 }
 
+fn pattern(signature: &Signature) -> &Spanned<String> {
+    match signature {
+        Signature::Pattern(pattern) => pattern,
+        other => panic!("expected a pattern, got {other:?}"),
+    }
+}
+
 fn signature_of(literal: &str) -> String {
-    one(&with_sig(&format!("signature = {literal}")))
-        .signature
+    pattern(&one(&with_sig(&format!("signature = {literal}"))).signature)
         .value
+        .clone()
 }
 
 fn data_of(literal: &str) -> Vec<u8> {
     match one(&with_data(&format!("data = {literal}"))).content {
-        Content::Data(data) => data,
-        Content::Asm(_) => panic!("expected data"),
+        Content::Data(Value::Inline(data)) => data,
+        other => panic!("expected data, got {other:?}"),
     }
 }
 
@@ -116,13 +125,13 @@ fn parse_reads_a_minimal_patch_with_defaults() {
 
     assert_eq!(patch.name.value, "p");
     assert_key_span(&src, &patch.name.span, "p");
-    assert_eq!(patch.signature.value, "{48 89}");
-    assert_value_span(&src, &patch.signature.span, r#""48 89""#);
+    assert_eq!(pattern(&patch.signature).value, "{48 89}");
+    assert_value_span(&src, &pattern(&patch.signature).span, r#""48 89""#);
     assert_eq!(patch.description, None);
     assert_eq!(patch.arch, None);
     assert_eq!(patch.area, None);
     assert_eq!(patch.offset, 0);
-    assert_eq!(patch.content, Content::Data(vec![0x90]));
+    assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
     assert_eq!(patch.matches, Matches::All);
     assert!(!patch.skip_unmatched);
 }
@@ -149,9 +158,12 @@ skip_unmatched = true
         patch.area,
         Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
     );
-    assert_eq!(patch.signature.value, "{ 1f 20 03 d5 }");
+    assert_eq!(pattern(&patch.signature).value, "{ 1f 20 03 d5 }");
     assert_eq!(patch.offset, -4);
-    assert_eq!(patch.content, Content::Data(vec![0xc0, 0x03, 0x5f, 0xd6]));
+    assert_eq!(
+        patch.content,
+        Content::Data(Value::Inline(vec![0xc0, 0x03, 0x5f, 0xd6]))
+    );
     assert_eq!(patch.matches, Matches::Exactly(2));
     assert!(patch.skip_unmatched);
 }
@@ -172,7 +184,10 @@ fn parse_returns_patches_in_file_order() {
     for patch in &config.patches {
         assert_eq!(text(src, &patch.name), patch.name.value);
     }
-    assert_eq!(config.patches[1].content, Content::Data(vec![0x04]));
+    assert_eq!(
+        config.patches[1].content,
+        Content::Data(Value::Inline(vec![0x04]))
+    );
 }
 
 #[test]
@@ -284,8 +299,8 @@ fn parse_reads_a_patch_written_as_an_inline_table() {
 
     assert_eq!(patch.name.value, "p");
     assert_key_span(src, &patch.name.span, "p");
-    assert_eq!(patch.signature.value, "{48 89}");
-    assert_eq!(patch.content, Content::Data(vec![0x90]));
+    assert_eq!(pattern(&patch.signature).value, "{48 89}");
+    assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
     assert_eq!(patch.offset, 2);
 }
 
@@ -693,7 +708,7 @@ fn parse_spans_the_signature_value() {
     for literal in cases {
         let src = with_sig(&format!("signature = {literal}"));
         let patch = one(&src);
-        assert_value_span(&src, &patch.signature.span, literal);
+        assert_value_span(&src, &pattern(&patch.signature).span, literal);
     }
 }
 
@@ -801,7 +816,7 @@ fn parse_reports_empty_data() {
     for value in ["", " ", "   \t "] {
         let src = with_data(&format!("data = \"{value}\""));
         let error = single_error(&src);
-        assert_eq!(error.kind, Kind::EmptyData, "data = {value:?}");
+        assert_eq!(error.kind, Kind::Empty("data"), "data = {value:?}");
         assert_within(&src, &error.span, &format!("data = \"{value}\""));
     }
 }
@@ -907,7 +922,7 @@ bogus = 1
     let errors = errs(src);
 
     assert_eq!(errors.len(), 4, "{errors:?}");
-    assert!(errors.iter().any(|e| e.kind == Kind::EmptyData));
+    assert!(errors.iter().any(|e| e.kind == Kind::Empty("data")));
     assert!(errors.iter().any(|e| e.kind == Kind::ZeroMatches));
     assert!(
         errors
@@ -925,7 +940,7 @@ bogus = 1
 fn parse_reports_an_empty_data_next_to_a_missing_signature() {
     let errors = errs(&doc(&["data = \"\""]));
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors.iter().any(|e| e.kind == Kind::EmptyData));
+    assert!(errors.iter().any(|e| e.kind == Kind::Empty("data")));
     assert!(
         errors
             .iter()
@@ -1047,8 +1062,8 @@ fn with_asm(line: &str) -> String {
 fn asm_of(literal: &str) -> Spanned<String> {
     let src = with_asm(&format!("asm = {literal}"));
     match one(&src).content {
-        Content::Asm(asm) => asm,
-        Content::Data(data) => panic!("expected asm, got data {data:?}"),
+        Content::Asm(Value::Inline(asm)) => asm,
+        other => panic!("expected asm, got {other:?}"),
     }
 }
 
@@ -1062,7 +1077,7 @@ fn parse_reads_an_asm_patch() {
     let patch = one(&src);
 
     assert_eq!(patch.arch, Some(Arch::Arm64));
-    let Content::Asm(asm) = patch.content else {
+    let Content::Asm(Value::Inline(asm)) = patch.content else {
         panic!("expected asm");
     };
     assert_eq!(asm.value, "mov x0, #1");
@@ -1079,7 +1094,7 @@ fn parse_spans_the_asm_value_with_its_delimiters() {
     ];
     for literal in cases {
         let src = with_asm(&format!("asm = {literal}"));
-        let Content::Asm(asm) = one(&src).content else {
+        let Content::Asm(Value::Inline(asm)) = one(&src).content else {
             panic!("expected asm for {literal:?}");
         };
         assert_exact_value_span(&src, &asm.span, literal);
@@ -1169,17 +1184,17 @@ skip_unmatched = true
     assert!(patch.skip_unmatched);
     assert_eq!(
         patch.content,
-        Content::Asm(Spanned {
+        Content::Asm(Value::Inline(Spanned {
             value: "mov eax, 1".into(),
             span: range_of(src, "\"mov eax, 1\""),
-        })
+        }))
     );
 }
 
 #[test]
 fn parse_reads_an_asm_patch_written_as_an_inline_table() {
     let src = "p = { signature = \"48\", arch = \"arm64\", asm = \"ret\" }\n";
-    let Content::Asm(asm) = one(src).content else {
+    let Content::Asm(Value::Inline(asm)) = one(src).content else {
         panic!("expected asm");
     };
 
@@ -1205,9 +1220,15 @@ data = \"06\"
 ";
     let config = ok(src);
 
-    assert_eq!(config.patches[0].content, Content::Data(vec![0x02]));
+    assert_eq!(
+        config.patches[0].content,
+        Content::Data(Value::Inline(vec![0x02]))
+    );
     assert!(matches!(config.patches[1].content, Content::Asm(_)));
-    assert_eq!(config.patches[2].content, Content::Data(vec![0x06]));
+    assert_eq!(
+        config.patches[2].content,
+        Content::Data(Value::Inline(vec![0x06]))
+    );
 }
 
 #[test]

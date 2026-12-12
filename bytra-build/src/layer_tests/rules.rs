@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::error::RuleError;
-use crate::rules::{Rule, compile};
+use crate::rules::{Body, Rule, compile};
 
 fn rule<'a>(ident: &'a str, pattern: &'a str) -> Rule<'a> {
-    Rule { ident, pattern }
+    Rule {
+        ident,
+        body: Body::Pattern(pattern),
+    }
 }
 
 fn built(rules: &[Rule<'_>]) -> Vec<u8> {
@@ -114,6 +117,7 @@ fn compile_rejects_a_malformed_hex_pattern_with_the_yara_text() {
         [RuleError {
             rule: 0,
             message: "syntax error: expecting BYTE or `(`, found `4`".into(),
+            offset: None,
         }]
     );
 }

@@ -292,7 +292,9 @@ mod config {
     mod model;
     mod parse;
 
-    pub(crate) use model::{Arch, Area, Config, Content, Matches, PatchDef, Spanned};
+    pub(crate) use model::{
+        Arch, Area, Config, Content, Matches, PatchDef, Settings, Signature, Spanned, Value,
+    };
     pub(crate) use parse::parse;
 }
 

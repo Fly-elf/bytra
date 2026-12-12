@@ -39,6 +39,7 @@ pub(crate) struct ConfigError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum ConfigErrorKind {
     #[error("{0}")]
     Syntax(String),
@@ -63,8 +64,8 @@ pub(crate) enum ConfigErrorKind {
     FileValueUnsupported,
     #[error("table values are not supported yet")]
     TableValueUnsupported,
-    #[error("`data` must not be empty")]
-    EmptyData,
+    #[error("`{0}` must not be empty")]
+    Empty(&'static str),
     #[error("invalid hex in `{key}`: {reason}")]
     BadHex { key: &'static str, reason: String },
     #[error("`matches` must be at least 1")]
@@ -73,6 +74,22 @@ pub(crate) enum ConfigErrorKind {
     AreaConflict,
     #[error("unknown arch `{0}`")]
     UnknownArch(String),
+    #[error("`{0}` is a setting, not a patch name")]
+    ReservedName(String),
+    #[error("`include` is not supported yet")]
+    IncludeUnsupported,
+    #[error("`{key}` takes no `{kind}` table: use {expected}")]
+    UnknownValueKind {
+        key: &'static str,
+        kind: String,
+        expected: &'static str,
+    },
+    #[error("a `{0}` table must have exactly one key")]
+    OneKeyTable(&'static str),
+    #[error("`{kind}` must be an integer or a \"0x…\" string from 0 to {max:#x}")]
+    Uint { kind: &'static str, max: u64 },
+    #[error("`{0}` names no file")]
+    EmptyPath(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,6 +97,38 @@ pub(crate) enum ConfigErrorKind {
 pub(crate) struct RuleError {
     pub(crate) rule: usize,
     pub(crate) message: String,
+    pub(crate) offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{kind}")]
+#[expect(dead_code, reason = "skeleton")]
+pub(crate) struct CutError {
+    pub(crate) span: Option<Range<usize>>,
+    pub(crate) kind: CutErrorKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[expect(dead_code, reason = "skeleton")]
+pub(crate) enum CutErrorKind {
+    #[error("{0}")]
+    Syntax(String),
+    #[error("`import` is not supported: no YARA modules are available")]
+    Import,
+    #[error("`include` is not supported in rule files")]
+    Include,
+    #[error("no rule found")]
+    NoRules,
+    #[error("no rule `{0}`")]
+    NotFound(String),
+    #[error("found {0} rules, expected one")]
+    ManyRules(usize),
+    #[error("a rule must have exactly one pattern, found {0}")]
+    PatternCount(usize),
+    #[error("`global` rules are not supported")]
+    Global,
+    #[error("`private` rules are not supported: they never report a match")]
+    Private,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

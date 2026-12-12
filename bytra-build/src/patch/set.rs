@@ -11,7 +11,7 @@ use crate::asm::{self, Isa};
 use crate::config;
 use crate::diagnostic::{Diagnostic, Location};
 use crate::error::{AsmError, AsmErrorKind};
-use crate::rules::{self, Rule};
+use crate::rules::{self, Body, Rule};
 
 pub(crate) struct PatchSet {
     patches: Vec<Patch>,
@@ -78,14 +78,20 @@ impl PatchSet {
                 }
             };
             let ident = format!("p{}", sources[scope].len());
+            let signature = match def.signature {
+                config::Signature::Pattern(signature) => signature,
+                config::Signature::Rule(_) | config::Signature::File { .. } => todo!(),
+            };
             sources[scope].push(RuleSource {
                 ident: ident.clone(),
-                pattern: def.signature.value,
-                span: def.signature.span,
+                pattern: signature.value,
+                span: signature.span,
             });
             let data = match def.content {
-                config::Content::Data(data) => data,
-                config::Content::Asm(asm) => {
+                config::Content::Data(config::Value::Inline(data)) => data,
+                config::Content::Data(config::Value::File(_))
+                | config::Content::Asm(config::Value::File(_)) => todo!(),
+                config::Content::Asm(config::Value::Inline(asm)) => {
                     let arch = def.arch.expect("the parser requires `arch` with `asm`");
                     stubs.push(AsmStub {
                         patch: patches.len(),
@@ -125,7 +131,7 @@ impl PatchSet {
                 .iter()
                 .map(|rule| Rule {
                     ident: &rule.ident,
-                    pattern: &rule.pattern,
+                    body: Body::Pattern(&rule.pattern),
                 })
                 .collect();
             match rules::compile(&rules) {

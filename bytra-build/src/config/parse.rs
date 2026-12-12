@@ -1,11 +1,13 @@
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 use toml::{
     Spanned,
     de::{DeTable, DeValue},
 };
 
-use super::{Arch, Area, Config, Content, Matches, PatchDef, Spanned as Located};
+use super::{
+    Arch, Area, Config, Content, Matches, PatchDef, Settings, Signature, Spanned as Located, Value,
+};
 use crate::error::{ConfigError, ConfigErrorKind};
 
 pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
@@ -43,7 +45,10 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
     }
 
     if errors.is_empty() {
-        Ok(Config { patches })
+        Ok(Config {
+            settings: Settings::default(),
+            patches,
+        })
     } else {
         Err(errors)
     }
@@ -168,11 +173,11 @@ fn patch_def(
         description,
         arch,
         area,
-        signature: signature?,
+        signature: Signature::Pattern(signature?),
         offset,
         content: match (data, asm) {
-            (Some(bytes), _) => Content::Data(bytes),
-            (None, Some(source)) => Content::Asm(source),
+            (Some(bytes), _) => Content::Data(Value::Inline(bytes)),
+            (None, Some(source)) => Content::Asm(Value::Inline(source)),
             (None, None) => return None,
         },
         matches,
@@ -338,7 +343,7 @@ fn parse_data(value: &DeValue<'_>, span: Range<usize>) -> Result<Vec<u8>, Config
         );
     }
     if bytes.is_empty() {
-        return Err(error_at(span, ConfigErrorKind::EmptyData));
+        return Err(error_at(span, ConfigErrorKind::Empty("data")));
     }
     Ok(bytes)
 }
@@ -355,6 +360,39 @@ fn parse_asm(value: &DeValue<'_>, span: Range<usize>) -> Result<Located<String>,
         value: text.to_owned(),
         span,
     })
+}
+
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn parse_setting_path(
+    value: &DeValue<'_>,
+    span: Range<usize>,
+    key: &'static str,
+) -> Result<Located<PathBuf>, ConfigError> {
+    todo!()
+}
+
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn parse_signature_value(
+    value: &DeValue<'_>,
+    span: Range<usize>,
+) -> Result<Signature, ConfigError> {
+    todo!()
+}
+
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn parse_data_value(
+    value: &DeValue<'_>,
+    span: Range<usize>,
+) -> Result<Value<Vec<u8>>, ConfigError> {
+    todo!()
+}
+
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn parse_asm_value(
+    value: &DeValue<'_>,
+    span: Range<usize>,
+) -> Result<Value<Located<String>>, ConfigError> {
+    todo!()
 }
 
 fn parse_matches(value: &DeValue<'_>, span: Range<usize>) -> Result<Matches, ConfigError> {

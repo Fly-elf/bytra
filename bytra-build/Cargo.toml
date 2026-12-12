@@ -16,6 +16,7 @@ thiserror.workspace = true
 log.workspace = true
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }
 yara-x.workspace = true
+yara-x-parser.workspace = true
 
 [dev-dependencies]
 insta = "1.49.0"
