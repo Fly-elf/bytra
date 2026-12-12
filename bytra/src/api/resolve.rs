@@ -2,17 +2,16 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::ptr;
 
-use log::debug;
+use log::{debug, warn};
 
 use super::private::{Area, Locator, Place, Scope, Select, Variant};
-use super::{Entry, Patch, Report};
+use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
 use crate::{PatchError, PatchErrorKind};
 
 pub(super) enum Scan {
     Missing,
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     Hits(Vec<Hit>),
 }
 
@@ -94,7 +93,6 @@ pub(super) fn resolve(
     finish(outcome)
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn resolve_variant(
     outcome: &mut Outcome,
     patch: &Patch,
@@ -104,7 +102,170 @@ fn resolve_variant(
     bytes: &[u8],
     skip_unmatched: bool,
 ) {
-    todo!()
+    let fail = |kind| PatchError {
+        patch: patch.name,
+        arch: Some(slice.arch),
+        kind,
+    };
+    let (starts, segment) = match variant.locator {
+        Locator::Signature {
+            scope,
+            rule,
+            offset,
+            matches,
+            skip_unmatched: own_skip,
+        } => {
+            let scan = scan.expect("a signature variant is scanned");
+            let hits = match scan {
+                Scan::Hits(hits) => hits,
+                Scan::Missing => {
+                    debug!(
+                        "{} on {}: scope absent from the slice",
+                        patch.name, slice.arch
+                    );
+                    outcome.errors.push(fail(PatchErrorKind::ScopeMissing {
+                        scope: area_text(&scope.area),
+                    }));
+                    return;
+                }
+            };
+            let mut offsets: Vec<usize> = hits
+                .iter()
+                .filter(|hit| hit.rule == rule)
+                .map(|hit| hit.offset)
+                .collect();
+            let found = offsets.len();
+            debug!(
+                "{} on {}: {found} hits, expected {matches:?}",
+                patch.name, slice.arch
+            );
+            if found == 0 && (skip_unmatched || own_skip) {
+                debug!("{} on {}: skipped, no match", patch.name, slice.arch);
+                outcome.entries.push(Entry {
+                    patch: patch.name,
+                    arch: slice.arch,
+                    status: Status::Skipped,
+                });
+                return;
+            }
+            let satisfied = found > 0
+                && match matches {
+                    Matches::Exactly(count) => found == count,
+                    Matches::All | Matches::First => true,
+                };
+            if !satisfied {
+                outcome.errors.push(fail(PatchErrorKind::MatchCount {
+                    expected: matches,
+                    found,
+                }));
+                return;
+            }
+            offsets.sort_unstable();
+            if matches == Matches::First {
+                offsets.truncate(1);
+            }
+            let starts: Vec<i64> = offsets
+                .into_iter()
+                .map(|hit| {
+                    i64::try_from(hit)
+                        .unwrap_or(i64::MAX)
+                        .saturating_add(offset)
+                })
+                .collect();
+            (starts, None)
+        }
+        Locator::Address(address) => {
+            let Some(mapped) = slice.map(address) else {
+                debug!(
+                    "{} on {}: address {address:#x} not in a segment's file bytes",
+                    patch.name, slice.arch
+                );
+                outcome
+                    .errors
+                    .push(fail(PatchErrorKind::Unmapped { address }));
+                return;
+            };
+            debug!(
+                "{} on {}: address {address:#x} at file offset {:#x}",
+                patch.name, slice.arch, mapped.offset
+            );
+            let start = i64::try_from(mapped.offset).unwrap_or(i64::MAX);
+            (vec![start], Some((address, mapped.segment)))
+        }
+    };
+
+    let mut kept = 0;
+    let mut failed = false;
+    for start in starts {
+        match place(variant, start, &slice.range, bytes) {
+            Ok(Some(range)) => {
+                if let Some((address, segment)) = &segment
+                    && range.end > segment.end
+                {
+                    warn!(
+                        "{} on {}: write at address {address:#x} leaves its segment",
+                        patch.name, slice.arch
+                    );
+                }
+                kept += 1;
+                outcome.pending.push(Pending {
+                    order: outcome.pending.len(),
+                    patch: patch.name,
+                    arch: slice.arch,
+                    offset: wide(range.start),
+                    end: wide(range.end),
+                    bytes: variant.data,
+                });
+            }
+            Ok(None) => debug!(
+                "{} on {}: already applied at {start:#x}",
+                patch.name, slice.arch
+            ),
+            Err(kind) => {
+                failed = true;
+                outcome.errors.push(fail(kind));
+            }
+        }
+    }
+    if failed {
+        return;
+    }
+    let status = if kept == 0 {
+        Status::AlreadyApplied
+    } else {
+        Status::Applied { matches: kept }
+    };
+    outcome.entries.push(Entry {
+        patch: patch.name,
+        arch: slice.arch,
+        status,
+    });
+}
+
+// One write at `start`: its range, or `None` when `expect` finds the content already there.
+fn place(
+    variant: &Variant,
+    start: i64,
+    slice: &Range<usize>,
+    bytes: &[u8],
+) -> Result<Option<Range<usize>>, PatchErrorKind> {
+    let outside = || PatchErrorKind::OutOfBounds { offset: start };
+    let range = placed(start, variant.data.len(), slice).ok_or_else(outside)?;
+    let Some(expected) = variant.expect else {
+        return Ok(Some(range));
+    };
+    let anchor = placed(start, expected.len(), slice).ok_or_else(outside)?;
+    if bytes[anchor.clone()] == *expected {
+        Ok(Some(range))
+    } else if bytes[range] == *variant.data {
+        Ok(None)
+    } else {
+        Err(PatchErrorKind::ExpectMismatch {
+            offset: wide(anchor.start),
+            expected,
+            found: bytes[anchor].to_vec(),
+        })
+    }
 }
 
 fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
@@ -192,7 +353,6 @@ fn lookup<'s>(scanned: &'s [Scanned], scope: &Scope, slice: usize) -> &'s Scan {
     &entry.results[position]
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 fn area_text(area: &Area) -> String {
     match area {
         Area::Whole => "(whole slice)".to_owned(),
@@ -207,7 +367,6 @@ fn area_text(area: &Area) -> String {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 // `start` is signed: a negative hit-relative offset can reach below the file.
 fn placed(start: i64, len: usize, within: &Range<usize>) -> Option<Range<usize>> {
     let start = usize::try_from(start).ok()?;
@@ -215,7 +374,6 @@ fn placed(start: i64, len: usize, within: &Range<usize>) -> Option<Range<usize>>
     (within.start <= start && end <= within.end).then_some(start..end)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 fn wide(offset: usize) -> u64 {
     // Lossless: `usize` is never wider than 64 bits on a supported target.
     offset as u64

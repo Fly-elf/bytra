@@ -3,7 +3,9 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod address;
 mod areas;
+mod expect;
 mod failures;
 mod harness;
 mod input;
