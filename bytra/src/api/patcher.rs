@@ -8,9 +8,11 @@
 
 use std::path::PathBuf;
 
+use log::{debug, info, trace};
+
 use super::private::{Area, Scope};
 use super::resolve::{Scan, resolve};
-use super::{Patch, Report};
+use super::{Patch, Report, Status};
 use crate::scan::Rules;
 use crate::{Error, fs, macho};
 
@@ -148,9 +150,29 @@ impl Patcher {
 
         let mut unique: Vec<&Patch> = Vec::new();
         for patch in patches {
-            if !unique.contains(&patch) {
+            if unique.contains(&patch) {
+                debug!("dropping duplicate patch {}", patch.name);
+            } else {
                 unique.push(patch);
             }
+        }
+
+        let names = if unique.is_empty() {
+            "no patches".to_owned()
+        } else {
+            unique
+                .iter()
+                .map(|patch| patch.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match &self.out {
+            Some(out) => info!(
+                "patching {} into {}: {names}",
+                self.target.display(),
+                out.display()
+            ),
+            None => info!("patching {} in place: {names}", self.target.display()),
         }
 
         let map = fs::Map::open(&self.target).map_err(io(&self.target))?;
@@ -162,7 +184,19 @@ impl Patcher {
         let resolved = resolve(&unique, &slices, self.skip_unmatched, |scope, indices| {
             scan_scope(&map, &slices, scope, indices)
         })
+        .inspect_err(|errors| debug!("apply failed: {} patch errors", errors.len()))
         .map_err(Error::Patches)?;
+        let entries = resolved.report.entries();
+        let skipped = entries
+            .iter()
+            .filter(|entry| entry.status == Status::Skipped)
+            .count();
+        debug!(
+            "resolved {} entries ({} applied, {skipped} skipped), {} writes",
+            entries.len(),
+            entries.len() - skipped,
+            resolved.writes.len()
+        );
 
         let writes: Vec<(u64, &[u8])> = resolved
             .writes
@@ -179,6 +213,7 @@ impl Patcher {
             None => {
                 drop(map);
                 if !writes.is_empty() {
+                    debug!("writing {} patches in place", writes.len());
                     fs::write(&self.target, &writes).map_err(io(&self.target))?;
                 }
             }
@@ -189,6 +224,7 @@ impl Patcher {
 
 fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[usize]) -> Vec<Scan> {
     let rules = Rules::load(scope.rules);
+    trace!("scope scan over {} slices", indices.len());
     indices
         .iter()
         .map(|&index| {
@@ -205,12 +241,23 @@ fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[us
                     .collect(),
             };
             if ranges.is_empty() {
+                debug!("{} slice: scope has no segment or section", slice.arch);
                 return Scan::Missing;
             }
             Scan::Hits(
                 ranges
                     .into_iter()
-                    .flat_map(|range| rules.scan(data, range))
+                    .flat_map(|range| {
+                        let hits = rules.scan(data, range.clone());
+                        trace!(
+                            "scanned {} slice {:#x}..{:#x}: {} hits",
+                            slice.arch,
+                            range.start,
+                            range.end,
+                            hits.len()
+                        );
+                        hits
+                    })
                     .collect(),
             )
         })

@@ -6,6 +6,8 @@ use object::macho::{
 };
 use object::read::macho::{FatArch, MachHeader, MachOFatFile, Section as _, Segment as _};
 
+use log::debug;
+
 use super::Arch;
 use crate::error::Malformed;
 
@@ -38,15 +40,20 @@ pub(crate) fn parse(data: &[u8]) -> Result<Vec<Slice>, Malformed> {
             let cpu_type = header.cputype(endian).0;
             let cpu_subtype = header.cpusubtype(endian).0;
             let Some(arch) = Arch::from_cpu(cpu_type, cpu_subtype) else {
+                debug!("dropping slice with unknown cpu {cpu_type:#x}/{cpu_subtype:#x}");
                 return Ok(Vec::new());
             };
+            debug!("slice {arch} at 0x0, {:#x} bytes", data.len());
             Ok(vec![Slice {
                 arch,
                 range: 0..data.len(),
                 segments: segments(data, 0)?,
             }])
         }
-        MH_MAGIC | MH_CIGAM => Ok(Vec::new()),
+        MH_MAGIC | MH_CIGAM => {
+            debug!("dropping 32-bit slice");
+            Ok(Vec::new())
+        }
         other => Err(Malformed(format!("unknown magic {other:#010x}"))),
     }
 }
@@ -55,10 +62,13 @@ fn fat<A: FatArch>(data: &[u8]) -> Result<Vec<Slice>, Malformed> {
     let file = MachOFatFile::<A>::parse(data).map_err(|_| malformed("truncated fat header"))?;
     let mut slices = Vec::new();
     for entry in file.arches() {
-        let Some(arch) = Arch::from_cpu(entry.cputype().0, entry.cpusubtype().0) else {
+        let (cpu_type, cpu_subtype) = (entry.cputype().0, entry.cpusubtype().0);
+        let Some(arch) = Arch::from_cpu(cpu_type, cpu_subtype) else {
+            debug!("dropping slice with unknown cpu {cpu_type:#x}/{cpu_subtype:#x}");
             continue;
         };
         let (offset, size) = entry.file_range();
+        debug!("slice {arch} at {offset:#x}, {size:#x} bytes");
         let range = file_range(0, offset, size, data.len())
             .ok_or_else(|| Malformed(format!("{arch} slice outside the file")))?;
         let segments = segments(&data[range.clone()], range.start)
