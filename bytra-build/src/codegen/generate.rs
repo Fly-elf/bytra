@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use log::trace;
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 
@@ -16,13 +17,18 @@ pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<Nam
         .zip(&idents)
         .map(|(patch, ident)| patch_item(patch, ident));
 
+    for variant in module.patches.iter().flat_map(|patch| &patch.variants) {
+        trace!("generating rule {}", variant.rule);
+    }
     let tokens = quote! {
         const _: () = ::bytra::__private::check_version(#version);
         #scopes
         #(#patches)*
     };
     let file = syn::parse2::<syn::File>(tokens).expect("generated code is valid Rust");
-    Ok(prettyplease::unparse(&file))
+    let source = prettyplease::unparse(&file);
+    trace!("generated source, {} bytes", source.len());
+    Ok(source)
 }
 
 fn patch_idents(patches: &[Patch]) -> Result<Vec<Ident>, Vec<NameError>> {
