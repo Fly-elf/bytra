@@ -27,6 +27,9 @@ use crate::patch::{self, PatchSet};
 /// and cargo is told to rerun the build script when the patch file changes. On error nothing is
 /// written. The patch file format is described in the [crate documentation](crate).
 ///
+/// Logs one `info` line per call, with the patch file and `OUT_DIR`; see [Logging](crate#logging)
+/// to see it and the `debug` detail.
+///
 /// # Errors
 ///
 /// Returns an [`Error`] listing every problem found, each at its file, line and column when it
