@@ -59,7 +59,7 @@ fn a_segment_listed_with_its_own_section_is_reported_at_the_section_entry() {
 
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(
-        at_segment_entry(&lines[0]),
+        at_segment_entry(lines[0]),
         "`segment` lists `__TEXT` and its section `__TEXT,__text`"
     );
 }
@@ -73,10 +73,7 @@ fn a_repeated_segment_entry_is_reported_at_the_later_entry() {
     let lines = failure.lines();
 
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(
-        at_segment_entry(&lines[0]),
-        "`segment` lists `__TEXT` twice"
-    );
+    assert_eq!(at_segment_entry(lines[0]), "`segment` lists `__TEXT` twice");
 }
 
 #[test]

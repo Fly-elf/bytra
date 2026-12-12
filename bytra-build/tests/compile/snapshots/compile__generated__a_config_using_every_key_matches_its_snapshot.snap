@@ -1,6 +1,5 @@
 ---
 source: bytra-build/tests/compile/generated.rs
-assertion_line: 239
 expression: krate.generated()
 ---
 const _: () = ::bytra::__private::check_version("0.1.0");
@@ -14,20 +13,30 @@ mod __scopes {
     #[allow(dead_code)]
     pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Family(::bytra::__private::Family::Arm64),
-        area: ::bytra::__private::Area::Sections(&[("__TEXT", "__text")]),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Section("__TEXT", "__text")],
+        ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_1.yarac")),
     };
     #[allow(dead_code)]
     pub(super) static SCOPE_2: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Family(::bytra::__private::Family::X86_64),
-        area: ::bytra::__private::Area::Segments(&["__TEXT", "__DATA"]),
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Segment("__TEXT"),
+                ::bytra::__private::Place::Section("__DATA", "__const"),
+            ],
+        ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_2.yarac")),
     };
     #[allow(dead_code)]
     pub(super) static SCOPE_3: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
-        area: ::bytra::__private::Area::Sections(
-            &[("__TEXT", "__const"), ("__DATA", "__const")],
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Section("__TEXT", "__const"),
+                ::bytra::__private::Place::Section("__DATA", "__const"),
+            ],
         ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_3.yarac")),
     };
@@ -40,7 +49,9 @@ mod __scopes {
     #[allow(dead_code)]
     pub(super) static SCOPE_5: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Exact(::bytra::Arch::X86_64h),
-        area: ::bytra::__private::Area::Segments(&["__TEXT"]),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Segment("__TEXT")],
+        ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_5.yarac")),
     };
 }
