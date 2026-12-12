@@ -39,7 +39,6 @@ pub(crate) struct ConfigError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum ConfigErrorKind {
     #[error("{0}")]
     Syntax(String),
@@ -60,10 +59,6 @@ pub(crate) enum ConfigErrorKind {
     ContentConflict,
     #[error("`asm` needs `arch`")]
     AsmNeedsArch,
-    #[error("`@path` values are not supported yet")]
-    FileValueUnsupported,
-    #[error("table values are not supported yet")]
-    TableValueUnsupported,
     #[error("`{0}` must not be empty")]
     Empty(&'static str),
     #[error("invalid hex in `{key}`: {reason}")]
