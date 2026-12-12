@@ -518,6 +518,7 @@ dependencies = [
 name = "examples"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "bytra",
  "bytra-build",
  "cc",

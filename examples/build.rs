@@ -1,4 +1,4 @@
-#![expect(missing_docs, reason = "skeleton")]
+//! Builds the demo app the examples patch and compiles `patches.toml` for them.
 
 use std::{env, path::PathBuf, process::Command};
 
