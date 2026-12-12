@@ -1,7 +1,7 @@
 use std::{ops::Range, path::PathBuf};
 
 use crate::config::{
-    Arch, Area, Config, Content, Matches, PatchDef, Settings, Signature, Spanned, Value, parse,
+    Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value, parse,
 };
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
@@ -129,7 +129,7 @@ fn parse_reads_a_minimal_patch_with_defaults() {
     assert_value_span(&src, &pattern(&patch.signature).span, r#""48 89""#);
     assert_eq!(patch.description, None);
     assert_eq!(patch.arch, None);
-    assert_eq!(patch.area, None);
+    assert!(patch.area.is_empty());
     assert_eq!(patch.offset, 0);
     assert_eq!(patch.content, Content::Data(Value::Inline(vec![0x90])));
     assert_eq!(patch.matches, Matches::All);
@@ -142,7 +142,7 @@ fn parse_reads_every_option_of_a_patch() {
 [everything]
 description = "does it all"
 arch = "arm64e"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 1f 20 03 d5 }"
 offset = -4
 data = "c0 03 5f d6"
@@ -156,7 +156,7 @@ skip_unmatched = true
     assert_eq!(patch.arch, Some(Arch::Arm64e));
     assert_eq!(
         patch.area,
-        Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
     assert_eq!(pattern(&patch.signature).value, "{ 1f 20 03 d5 }");
     assert_eq!(patch.offset, -4);
@@ -446,8 +446,8 @@ fn parse_reports_a_wrong_value_type_for_every_key() {
         ("arch = 1", "arch"),
         ("segment = 1", "segment"),
         ("segment = [1]", "segment"),
-        ("section = 1", "section"),
-        ("section = [1]", "section"),
+        ("segment = true", "segment"),
+        ("segment = { name = \"__TEXT\" }", "segment"),
         ("offset = true", "offset"),
         ("matches = true", "matches"),
         ("matches = \"some\"", "matches"),
@@ -522,17 +522,19 @@ fn parse_reports_a_table_value_on_other_keys_as_wrong_type() {
 }
 
 #[test]
-fn parse_reports_segment_and_section_together_as_a_conflict() {
-    let src = with("segment = \"__TEXT\"\nsection = \"__TEXT,__text\"");
+fn parse_reports_the_section_key_as_unknown() {
+    let src = with("section = \"__TEXT,__text\"");
     let error = single_error(&src);
-    assert_eq!(error.kind, Kind::AreaConflict);
-    assert!(error.span.end <= src.len() && !error.span.is_empty());
+    assert_eq!(error.kind, Kind::UnknownKey("section".into()));
+    assert_key_span(&src, &error.span, "section");
 }
 
 #[test]
-fn parse_reports_a_conflict_between_array_forms_of_segment_and_section() {
-    let src = with("segment = [\"__TEXT\", \"__DATA\"]\nsection = [\"__TEXT,__text\"]");
-    assert_eq!(single_error(&src).kind, Kind::AreaConflict);
+fn parse_reports_the_section_key_as_unknown_next_to_segment() {
+    let src = with("segment = \"__TEXT\"\nsection = [\"__TEXT,__text\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::UnknownKey("section".into()));
+    assert_key_span(&src, &error.span, "section");
 }
 
 #[test]
@@ -573,7 +575,7 @@ fn parse_reports_other_unknown_arch_spellings() {
 #[test]
 fn parse_reads_a_segment_name() {
     let patch = one(&with("segment = \"__TEXT\""));
-    assert_eq!(patch.area, Some(Area::Segments(vec!["__TEXT".into()])));
+    assert_eq!(patch.area, vec![Place::Segment("__TEXT".into())]);
 }
 
 #[test]
@@ -581,54 +583,265 @@ fn parse_reads_an_array_of_segments_in_order() {
     let patch = one(&with("segment = [\"__TEXT\", \"__DATA\", \"__AUTH\"]"));
     assert_eq!(
         patch.area,
-        Some(Area::Segments(vec![
-            "__TEXT".into(),
-            "__DATA".into(),
-            "__AUTH".into()
-        ]))
+        vec![
+            Place::Segment("__TEXT".into()),
+            Place::Segment("__DATA".into()),
+            Place::Segment("__AUTH".into()),
+        ]
     );
 }
 
 #[test]
-fn parse_reads_a_section_name() {
-    let patch = one(&with("section = \"__TEXT,__text\""));
+fn parse_reads_a_section_as_segment_comma_section() {
+    let patch = one(&with("segment = \"__TEXT,__text\""));
     assert_eq!(
         patch.area,
-        Some(Area::Sections(vec![("__TEXT".into(), "__text".into())]))
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
 
 #[test]
 fn parse_reads_an_array_of_sections_in_order() {
-    let patch = one(&with("section = [\"__TEXT,__text\", \"__DATA,__const\"]"));
+    let patch = one(&with("segment = [\"__TEXT,__text\", \"__DATA,__const\"]"));
     assert_eq!(
         patch.area,
-        Some(Area::Sections(vec![
-            ("__TEXT".into(), "__text".into()),
-            ("__DATA".into(), "__const".into()),
-        ]))
+        vec![
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Section("__DATA".into(), "__const".into()),
+        ]
     );
 }
 
 #[test]
-fn parse_reports_a_malformed_section_as_wrong_type() {
-    for value in ["__TEXT", "__TEXT,__text,extra", ",__text", "__TEXT,", ","] {
-        let src = with(&format!("section = \"{value}\""));
-        let error = single_error(&src);
-        assert!(
-            matches!(error.kind, Kind::WrongType { key: "section", .. }),
-            "section = {value:?}: {error:?}"
-        );
+fn parse_reads_a_mixed_list_of_segments_and_sections_in_file_order() {
+    let patch = one(&with(
+        "segment = [\"__DATA\", \"__TEXT,__text\", \"__AUTH\", \"__LINKEDIT,__x\"]",
+    ));
+    assert_eq!(
+        patch.area,
+        vec![
+            Place::Segment("__DATA".into()),
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Segment("__AUTH".into()),
+            Place::Section("__LINKEDIT".into(), "__x".into()),
+        ]
+    );
+}
+
+#[test]
+fn parse_accepts_sections_of_one_segment_listed_together() {
+    let patch = one(&with(
+        "segment = [\"__TEXT,__text\", \"__TEXT,__const\", \"__TEXT,__cstring\"]",
+    ));
+    assert_eq!(
+        patch.area,
+        vec![
+            Place::Section("__TEXT".into(), "__text".into()),
+            Place::Section("__TEXT".into(), "__const".into()),
+            Place::Section("__TEXT".into(), "__cstring".into()),
+        ]
+    );
+}
+
+#[test]
+fn parse_accepts_a_segment_next_to_sections_of_other_segments() {
+    let patch = one(&with("segment = [\"__DATA\", \"__TEXT,__text\"]"));
+    assert_eq!(
+        patch.area,
+        vec![
+            Place::Segment("__DATA".into()),
+            Place::Section("__TEXT".into(), "__text".into()),
+        ]
+    );
+}
+
+#[test]
+fn parse_reads_a_one_entry_array_like_the_bare_string() {
+    for entry in ["__TEXT", "__TEXT,__text"] {
+        let bare = one(&with(&format!("segment = \"{entry}\""))).area;
+        let array = one(&with(&format!("segment = [\"{entry}\"]"))).area;
+        assert_eq!(bare, array, "{entry}");
+    }
+}
+
+const SEGMENT_EXPECTED: &str = "a \"SEGMENT\" or \"SEGMENT,section\" string, or an array of them";
+
+fn segment_wrong_type() -> Kind {
+    Kind::WrongType {
+        key: "segment",
+        expected: SEGMENT_EXPECTED,
     }
 }
 
 #[test]
-fn parse_reports_a_malformed_section_inside_an_array() {
-    let src = with("section = [\"__TEXT,__text\", \"__DATA\"]");
+fn parse_reports_a_malformed_section_as_wrong_type_at_the_value() {
+    for value in ["__TEXT,__text,extra", ",__text", "__TEXT,", ",", "a,b,"] {
+        let line = format!("segment = \"{value}\"");
+        let src = with(&line);
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{line}");
+        assert_within(&src, &error.span, &line);
+    }
+}
+
+#[test]
+fn parse_reports_a_malformed_entry_of_an_array_at_that_entry() {
+    for value in ["__TEXT,", ",__text", "a,b,c"] {
+        let literal = format!("\"{value}\"");
+        let src = with(&format!("segment = [\"__DATA\", {literal}, \"__AUTH\"]"));
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{value}");
+        assert_within(&src, &error.span, &literal);
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_segment_array_as_wrong_type_at_the_value() {
+    let src = with("segment = []");
     let error = single_error(&src);
+    assert_eq!(error.kind, segment_wrong_type());
+    assert_within(&src, &error.span, "segment = []");
+}
+
+#[test]
+fn parse_reports_a_non_string_entry_of_a_segment_array_as_wrong_type() {
+    for entry in ["1", "true", "[\"__TEXT\"]", "{ a = 1 }"] {
+        let src = with(&format!("segment = [\"__TEXT\", {entry}]"));
+        let error = single_error(&src);
+        assert_eq!(error.kind, segment_wrong_type(), "{entry}");
+    }
+}
+
+fn nth_range(src: &str, fragment: &str, nth: usize) -> Range<usize> {
+    let start = src
+        .match_indices(fragment)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{fragment:?} #{nth} not in {src:?}"))
+        .0;
+    start..start + fragment.len()
+}
+
+fn assert_at_entry(src: &str, error: &ConfigError, literal: &str, nth: usize) {
+    let outer = nth_range(src, literal, nth);
     assert!(
-        matches!(error.kind, Kind::WrongType { key: "section", .. }),
-        "{error:?}"
+        !error.span.is_empty() && outer.start <= error.span.start && error.span.end <= outer.end,
+        "span {:?} ({:?}) is not entry #{nth} {literal:?} at {outer:?}",
+        error.span,
+        src.get(error.span.clone())
+    );
+}
+
+#[test]
+fn parse_reports_a_repeated_segment_at_the_later_entry() {
+    let src = with("segment = [\"__TEXT\", \"__DATA\", \"__TEXT\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__TEXT".into()));
+    assert_at_entry(&src, &error, "\"__TEXT\"", 1);
+}
+
+#[test]
+fn parse_reports_a_repeated_section_at_the_later_entry() {
+    let src = with("segment = [\"__TEXT,__text\", \"__TEXT,__const\", \"__TEXT,__text\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__TEXT,__text".into()));
+    assert_at_entry(&src, &error, "\"__TEXT,__text\"", 1);
+}
+
+#[test]
+fn parse_reports_adjacent_repeated_entries() {
+    let src = with("segment = [\"__DATA\", \"__DATA\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__DATA".into()));
+    assert_at_entry(&src, &error, "\"__DATA\"", 1);
+}
+
+#[test]
+fn parse_reports_a_section_after_its_own_segment_as_an_overlap() {
+    let src = with("segment = [\"__TEXT\", \"__TEXT,__text\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__TEXT".into(),
+            section: "__text".into()
+        }
+    );
+    assert_at_entry(&src, &error, "\"__TEXT,__text\"", 0);
+}
+
+#[test]
+fn parse_reports_a_segment_after_one_of_its_sections_as_an_overlap() {
+    let src = with("segment = [\"__TEXT,__text\", \"__TEXT\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__TEXT".into(),
+            section: "__text".into()
+        }
+    );
+    assert_at_entry(&src, &error, "\"__TEXT\"", 0);
+}
+
+#[test]
+fn parse_reports_an_overlap_across_unrelated_entries() {
+    let src = with("segment = [\"__DATA,__const\", \"__AUTH\", \"__DATA\", \"__LINKEDIT\"]");
+    let error = single_error(&src);
+    assert_eq!(
+        error.kind,
+        Kind::AreaOverlap {
+            segment: "__DATA".into(),
+            section: "__const".into()
+        }
+    );
+    assert_at_entry(&src, &error, "\"__DATA\"", 0);
+}
+
+#[test]
+fn parse_returns_only_the_first_error_of_the_segment_key() {
+    let src = with("segment = [\"__TEXT\", \"__TEXT\", \"__TEXT,__text\", \"__TEXT\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, Kind::AreaDuplicate("__TEXT".into()));
+    assert_at_entry(&src, &error, "\"__TEXT\"", 1);
+}
+
+#[test]
+fn parse_reports_a_malformed_entry_before_a_later_duplicate() {
+    let src = with("segment = [\"__TEXT,\", \"__DATA\", \"__DATA\"]");
+    let error = single_error(&src);
+    assert_eq!(error.kind, segment_wrong_type());
+}
+
+#[test]
+fn parse_reports_an_area_error_next_to_the_errors_of_other_keys() {
+    let src = with("segment = [\"__TEXT\", \"__TEXT,__text\"]\nbogus = 1");
+    let errors = errs(&src);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::AreaOverlap { .. }))
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == Kind::UnknownKey("bogus".into()))
+    );
+}
+
+#[test]
+fn parse_does_not_mix_entries_of_different_patches() {
+    let src = "\
+[a]\nsignature = \"01\"\ndata = \"02\"\nsegment = \"__TEXT\"\n\
+[b]\nsignature = \"03\"\ndata = \"04\"\nsegment = \"__TEXT,__text\"\n";
+    let config = ok(src);
+    assert_eq!(
+        config.patches[0].area,
+        vec![Place::Segment("__TEXT".into())]
+    );
+    assert_eq!(
+        config.patches[1].area,
+        vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
 
@@ -1139,7 +1352,7 @@ fn parse_accepts_asm_next_to_the_other_options() {
 [p]
 description = "returns one"
 arch = "x86_64"
-section = "__TEXT,__text"
+segment = "__TEXT,__text"
 signature = "{ 48 89 }"
 offset = 4
 asm = "mov eax, 1"

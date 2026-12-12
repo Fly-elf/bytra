@@ -4,7 +4,9 @@
 //! ```ignore
 //! let p = single(
 //!     "disable-check",
-//!     spec("{ de ad be ef }", &[0x90, 0x90]).area(Area::Segments(&["__TEXT"])).offset(4),
+//!     spec("{ de ad be ef }", &[0x90, 0x90])
+//!         .area(Area::Places(&[Place::Segment("__TEXT")]))
+//!         .offset(4),
 //! );
 //! ```
 #![allow(dead_code, reason = "each test binary uses a part of the builders")]

@@ -5,7 +5,7 @@ mod support;
 
 use std::panic::{self, AssertUnwindSafe};
 
-use bytra::__private::{Area, Family, Scope, Select, Variant, check_version};
+use bytra::__private::{Area, Family, Place, Scope, Select, Variant, check_version};
 use bytra::{Arch, Matches};
 
 use support::patches::*;
@@ -78,13 +78,21 @@ fn scope_debug_shows_select_and_area_as_derived() {
     let cases = [
         (
             Select::Family(Family::Arm64),
-            Area::Segments(&["__TEXT", "__DATA"]),
-            r#"Scope { select: Family(Arm64), area: Segments(["__TEXT", "__DATA"]), rules: <0 bytes> }"#,
+            Area::Places(&[Place::Segment("__TEXT"), Place::Segment("__DATA")]),
+            r#"Scope { select: Family(Arm64), area: Places([Segment("__TEXT"), Segment("__DATA")]), rules: <0 bytes> }"#,
         ),
         (
             Select::Exact(Arch::Arm64e),
-            Area::Sections(&[("__TEXT", "__text")]),
-            r#"Scope { select: Exact(Arm64e), area: Sections([("__TEXT", "__text")]), rules: <0 bytes> }"#,
+            Area::Places(&[Place::Section("__TEXT", "__text")]),
+            r#"Scope { select: Exact(Arm64e), area: Places([Section("__TEXT", "__text")]), rules: <0 bytes> }"#,
+        ),
+        (
+            Select::Family(Family::X86_64),
+            Area::Places(&[
+                Place::Section("__DATA", "__const"),
+                Place::Segment("__TEXT"),
+            ]),
+            r#"Scope { select: Family(X86_64), area: Places([Section("__DATA", "__const"), Segment("__TEXT")]), rules: <0 bytes> }"#,
         ),
         (
             Select::Family(Family::X86_64),
@@ -223,7 +231,38 @@ fn patches_differ_when_anything_in_them_differs() {
                 vec![variant(
                     self::scope(
                         Select::Any,
-                        Area::Segments(&["__TEXT"]),
+                        Area::Places(&[Place::Segment("__TEXT")]),
+                        &[("r0", "{ de ad be ef }")],
+                    ),
+                    "r0",
+                )],
+            ),
+        ),
+        (
+            "section instead of segment",
+            patch(
+                "p",
+                vec![variant(
+                    self::scope(
+                        Select::Any,
+                        Area::Places(&[Place::Section("__TEXT", "__text")]),
+                        &[("r0", "{ de ad be ef }")],
+                    ),
+                    "r0",
+                )],
+            ),
+        ),
+        (
+            "mixed places",
+            patch(
+                "p",
+                vec![variant(
+                    self::scope(
+                        Select::Any,
+                        Area::Places(&[
+                            Place::Segment("__TEXT"),
+                            Place::Section("__DATA", "__const"),
+                        ]),
                         &[("r0", "{ de ad be ef }")],
                     ),
                     "r0",

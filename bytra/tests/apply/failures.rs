@@ -7,7 +7,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
 };
 
-use bytra::__private::{Area, Select};
+use bytra::__private::{Area, Place, Select};
 use bytra::{Arch, Error, Matches, PatchErrorKind, Patcher};
 
 use crate::harness::*;
@@ -237,7 +237,7 @@ fn every_failing_patch_is_reported_in_patch_order_and_nothing_is_written() {
     );
     let missing = single(
         "missing",
-        spec(SIG_PATTERN, DATA).area(Area::Segments(&["__NOPE"])),
+        spec(SIG_PATTERN, DATA).area(Area::Places(&[Place::Segment("__NOPE")])),
     );
     let outside = single("outside", spec(SIG_PATTERN, DATA).offset(-0x2000));
 
