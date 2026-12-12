@@ -183,9 +183,13 @@ impl Patcher {
             reason: macho_error.0,
         })?;
 
-        let resolved = resolve(&unique, &slices, self.skip_unmatched, |scope, indices| {
-            scan_scope(&map, &slices, scope, indices)
-        })
+        let resolved = resolve(
+            &unique,
+            &slices,
+            &map,
+            self.skip_unmatched,
+            |scope, indices| scan_scope(&map, &slices, scope, indices),
+        )
         .inspect_err(|errors| debug!("apply failed: {} patch errors", errors.len()))
         .map_err(Error::Patches)?;
         let entries = resolved.report.entries();

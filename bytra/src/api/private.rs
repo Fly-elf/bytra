@@ -65,12 +65,22 @@ pub enum Place {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Variant {
-    pub scope: &'static Scope,
-    pub rule: &'static str,
-    pub offset: i64,
+    pub select: Select,
+    pub locator: Locator,
     pub data: &'static [u8],
-    pub matches: Matches,
-    pub skip_unmatched: bool,
+    pub expect: Option<&'static [u8]>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Locator {
+    Signature {
+        scope: &'static Scope,
+        rule: &'static str,
+        offset: i64,
+        matches: Matches,
+        skip_unmatched: bool,
+    },
+    Address(u64),
 }
 
 #[cfg(test)]

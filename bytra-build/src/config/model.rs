@@ -17,12 +17,21 @@ pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
     pub(crate) arch: Option<Arch>,
-    pub(crate) area: Vec<Place>,
-    pub(crate) signature: Signature,
-    pub(crate) offset: i64,
+    pub(crate) locator: Locator,
     pub(crate) content: Content,
-    pub(crate) matches: Matches,
-    pub(crate) skip_unmatched: bool,
+    pub(crate) expect: Option<Spanned<Value<Vec<u8>>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Locator {
+    Signature {
+        signature: Signature,
+        area: Vec<Place>,
+        offset: i64,
+        matches: Matches,
+        skip_unmatched: bool,
+    },
+    Address(Spanned<u64>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

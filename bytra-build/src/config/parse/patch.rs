@@ -6,11 +6,13 @@ use super::{
     error_at, in_file_order,
     scalar::{parse_arch, parse_matches, parse_offset, parse_segment},
     string,
-    value::{parse_asm_value, parse_data_value, parse_signature_value},
+    value::{parse_address, parse_asm_value, parse_data_value, parse_signature_value},
     wrong_type,
 };
 use crate::{
-    config::{Arch, Content, Matches, PatchDef, Place, Signature, Spanned as Located, Value},
+    config::{
+        Arch, Content, Locator, Matches, PatchDef, Place, Signature, Spanned as Located, Value,
+    },
     error::{ConfigError, ConfigErrorKind},
 };
 
@@ -19,10 +21,12 @@ struct Fields {
     arch: Option<Arch>,
     area: Vec<Place>,
     signature: Option<Signature>,
+    address: Option<Located<u64>>,
     offset: i64,
     data: Option<Value<Vec<u8>>>,
     asm: Option<Value<Located<String>>>,
     content_keys: Vec<(&'static str, Range<usize>)>,
+    expect: Option<Located<Value<Vec<u8>>>>,
     matches: Matches,
     skip_unmatched: bool,
 }
@@ -47,10 +51,12 @@ fn read_fields(table: &DeTable<'_>, errors: &mut Vec<ConfigError>) -> Fields {
         arch: None,
         area: Vec::new(),
         signature: None,
+        address: None,
         offset: 0,
         data: None,
         asm: None,
         content_keys: Vec::new(),
+        expect: None,
         matches: Matches::All,
         skip_unmatched: false,
     };
@@ -76,11 +82,25 @@ fn read_fields(table: &DeTable<'_>, errors: &mut Vec<ConfigError>) -> Fields {
             "signature" => {
                 push(parse_signature_value(value, span).map(|s| fields.signature = Some(s)));
             }
+            "address" => push(parse_address(value, span.clone()).map(|address| {
+                fields.address = Some(Located {
+                    value: address,
+                    span,
+                });
+            })),
             "offset" => push(parse_offset(value, span).map(|o| fields.offset = o)),
             "data" => {
                 fields.content_keys.push(("data", key.span()));
-                push(parse_data_value(value, span).map(|d| fields.data = Some(d)));
+                push(parse_data_value(value, span, "data").map(|d| fields.data = Some(d)));
             }
+            "expect" => push(
+                parse_data_value(value, span.clone(), "expect").map(|expect| {
+                    fields.expect = Some(Located {
+                        value: expect,
+                        span,
+                    });
+                }),
+            ),
             "asm" => {
                 fields.content_keys.push(("asm", key.span()));
                 push(parse_asm_value(value, span).map(|a| fields.asm = Some(a)));
@@ -131,15 +151,21 @@ fn build(name: Located<String>, fields: Fields) -> Option<PatchDef> {
         name,
         description: fields.description,
         arch: fields.arch,
-        area: fields.area,
-        signature: fields.signature?,
-        offset: fields.offset,
+        locator: match fields.address {
+            Some(address) => Locator::Address(address),
+            None => Locator::Signature {
+                signature: fields.signature?,
+                area: fields.area,
+                offset: fields.offset,
+                matches: fields.matches,
+                skip_unmatched: fields.skip_unmatched,
+            },
+        },
         content: match (fields.data, fields.asm) {
             (Some(value), _) => Content::Data(value),
             (None, Some(value)) => Content::Asm(value),
             (None, None) => return None,
         },
-        matches: fields.matches,
-        skip_unmatched: fields.skip_unmatched,
+        expect: fields.expect,
     })
 }

@@ -139,6 +139,11 @@ fn parse_uint(
     })
 }
 
+#[expect(unused_variables, reason = "skeleton")]
+pub(super) fn parse_address(value: &DeValue<'_>, span: Range<usize>) -> Result<u64, ConfigError> {
+    todo!()
+}
+
 fn hex_pattern(bytes: &[u8]) -> String {
     let mut pattern = String::from("{");
     for byte in bytes {
@@ -151,9 +156,11 @@ fn hex_pattern(bytes: &[u8]) -> String {
 const DATA_KINDS: &str = "`hex`, `text`, `u32`, `u64` or `file`";
 const SIGNATURE_KINDS: &str = "`hex`, `text`, `regex`, `u32`, `u64`, `rule` or `file`";
 
+#[expect(unused_variables, reason = "skeleton")]
 pub(super) fn parse_data_value(
     value: &DeValue<'_>,
     span: Range<usize>,
+    key: &'static str,
 ) -> Result<Value<Vec<u8>>, ConfigError> {
     match value {
         DeValue::String(text) => match text.strip_prefix('@') {

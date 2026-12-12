@@ -176,6 +176,20 @@ pub enum PatchErrorKind {
         /// File offset where the overlap starts.
         offset: u64,
     },
+    #[expect(missing_docs, reason = "skeleton")]
+    #[error("address {address:#x} is not in a segment's file bytes")]
+    Unmapped { address: u64 },
+    #[expect(missing_docs, reason = "skeleton")]
+    #[error(
+        "expected `{}` at {offset:#x}, found `{}`",
+        byte_text(expected),
+        byte_text(found)
+    )]
+    ExpectMismatch {
+        offset: u64,
+        expected: &'static [u8],
+        found: Vec<u8>,
+    },
 }
 
 fn expected_count(expected: &Matches) -> String {
@@ -183,6 +197,11 @@ fn expected_count(expected: &Matches) -> String {
         Matches::All | Matches::First => "at least 1".to_owned(),
         Matches::Exactly(n) => n.to_string(),
     }
+}
+
+#[expect(unused_variables, reason = "skeleton")]
+fn byte_text(bytes: &[u8]) -> String {
+    todo!()
 }
 
 fn signed_hex(value: i64) -> String {

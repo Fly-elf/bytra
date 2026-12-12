@@ -442,7 +442,7 @@ mod codegen {
 
     pub(crate) use generate::generate;
     pub(crate) use model::{
-        Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+        Area, Family, Locator, Module, Patch, Place, Scope, Select, Subtype, Variant,
     };
 }
 
@@ -451,7 +451,8 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, Config, Content, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
+        Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned,
+        Value,
     };
     pub(crate) use parse::parse;
 }
@@ -465,7 +466,7 @@ mod patch {
     mod set;
     mod signature;
 
-    pub(crate) use model::{Patch, Scope, Variant};
+    pub(crate) use model::{Locator, Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
 }
 

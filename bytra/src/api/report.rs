@@ -64,4 +64,6 @@ pub enum Status {
     /// [`Patcher::skip_unmatched`](crate::Patcher::skip_unmatched) or by the patch itself; nothing
     /// was written.
     Skipped,
+    #[expect(missing_docs, reason = "skeleton")]
+    AlreadyApplied,
 }

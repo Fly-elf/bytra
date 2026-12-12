@@ -164,27 +164,9 @@ fn area(places: &[config::Place]) -> codegen::Area {
     )
 }
 
+#[expect(unused_variables, reason = "skeleton")]
 fn patch(patch: &patch::Patch) -> codegen::Patch {
-    codegen::Patch {
-        name: patch.name.clone(),
-        description: patch.description.clone(),
-        variants: patch
-            .variants
-            .iter()
-            .map(|variant| codegen::Variant {
-                scope: variant.scope,
-                rule: variant.rule.clone(),
-                offset: variant.offset,
-                data: variant.data.clone(),
-                matches: match variant.matches {
-                    config::Matches::All => codegen::Matches::All,
-                    config::Matches::First => codegen::Matches::First,
-                    config::Matches::Exactly(n) => codegen::Matches::Exactly(n),
-                },
-                skip_unmatched: variant.skip_unmatched,
-            })
-            .collect(),
-    }
+    todo!()
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {

@@ -87,6 +87,18 @@ pub(crate) enum ConfigErrorKind {
     Uint { kind: &'static str, max: u64 },
     #[error("`{0}` names no file")]
     EmptyPath(&'static str),
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
+    #[error("`signature` and `address` exclude each other")]
+    LocatorConflict,
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
+    #[error("missing `signature` or `address`")]
+    MissingLocator,
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
+    #[error("`address` needs `arch`")]
+    AddressNeedsArch,
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
+    #[error("`address` excludes `{0}`")]
+    AddressExcludes(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

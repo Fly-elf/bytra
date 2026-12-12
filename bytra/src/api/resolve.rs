@@ -4,14 +4,15 @@ use std::ptr;
 
 use log::debug;
 
-use super::private::{Area, Place, Scope, Select, Variant};
-use super::{Entry, Matches, Patch, Report, Status};
+use super::private::{Area, Locator, Place, Scope, Select, Variant};
+use super::{Entry, Patch, Report};
 use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
 use crate::{PatchError, PatchErrorKind};
 
 pub(super) enum Scan {
     Missing,
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     Hits(Vec<Hit>),
 }
 
@@ -50,6 +51,7 @@ struct Outcome {
 pub(super) fn resolve(
     patches: &[&Patch],
     slices: &[Slice],
+    bytes: &[u8],
     skip_unmatched: bool,
     mut scan: impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Result<Resolved, Vec<PatchError>> {
@@ -62,11 +64,22 @@ pub(super) fn resolve(
             let variants = patch
                 .variants
                 .iter()
-                .filter(|variant| selects(variant.scope.select, slice.arch));
+                .filter(|variant| selects(variant.select, slice.arch));
             for variant in variants {
                 applicable = true;
-                let hits = lookup(&scanned, variant.scope, index);
-                resolve_variant(&mut outcome, patch, slice, variant, hits, skip_unmatched);
+                let scan = match variant.locator {
+                    Locator::Signature { scope, .. } => Some(lookup(&scanned, scope, index)),
+                    Locator::Address(_) => None,
+                };
+                resolve_variant(
+                    &mut outcome,
+                    patch,
+                    slice,
+                    variant,
+                    scan,
+                    bytes,
+                    skip_unmatched,
+                );
             }
         }
         if !applicable {
@@ -81,94 +94,17 @@ pub(super) fn resolve(
     finish(outcome)
 }
 
+#[expect(unused_variables, reason = "skeleton")]
 fn resolve_variant(
     outcome: &mut Outcome,
     patch: &Patch,
     slice: &Slice,
     variant: &Variant,
-    scan: &Scan,
+    scan: Option<&Scan>,
+    bytes: &[u8],
     skip_unmatched: bool,
 ) {
-    let fail = |kind| PatchError {
-        patch: patch.name,
-        arch: Some(slice.arch),
-        kind,
-    };
-    let hits = match scan {
-        Scan::Hits(hits) => hits,
-        Scan::Missing => {
-            debug!(
-                "{} on {}: scope absent from the slice",
-                patch.name, slice.arch
-            );
-            outcome.errors.push(fail(PatchErrorKind::ScopeMissing {
-                scope: area_text(&variant.scope.area),
-            }));
-            return;
-        }
-    };
-
-    let mut offsets: Vec<usize> = hits
-        .iter()
-        .filter(|hit| hit.rule == variant.rule)
-        .map(|hit| hit.offset)
-        .collect();
-    let found = offsets.len();
-    debug!(
-        "{} on {}: {found} hits, expected {:?}",
-        patch.name, slice.arch, variant.matches
-    );
-    if found == 0 && (skip_unmatched || variant.skip_unmatched) {
-        debug!("{} on {}: skipped, no match", patch.name, slice.arch);
-        outcome.entries.push(Entry {
-            patch: patch.name,
-            arch: slice.arch,
-            status: Status::Skipped,
-        });
-        return;
-    }
-    let satisfied = found > 0
-        && match variant.matches {
-            Matches::Exactly(count) => found == count,
-            Matches::All | Matches::First => true,
-        };
-    if !satisfied {
-        outcome.errors.push(fail(PatchErrorKind::MatchCount {
-            expected: variant.matches,
-            found,
-        }));
-        return;
-    }
-
-    offsets.sort_unstable();
-    if variant.matches == Matches::First {
-        offsets.truncate(1);
-    }
-    outcome.entries.push(Entry {
-        patch: patch.name,
-        arch: slice.arch,
-        status: Status::Applied {
-            matches: offsets.len(),
-        },
-    });
-    for hit in offsets {
-        let start = i64::try_from(hit)
-            .unwrap_or(i64::MAX)
-            .saturating_add(variant.offset);
-        match placed(start, variant.data.len(), &slice.range) {
-            Some(range) => outcome.pending.push(Pending {
-                order: outcome.pending.len(),
-                patch: patch.name,
-                arch: slice.arch,
-                offset: wide(range.start),
-                end: wide(range.end),
-                bytes: variant.data,
-            }),
-            None => outcome
-                .errors
-                .push(fail(PatchErrorKind::OutOfBounds { offset: start })),
-        }
-    }
+    todo!()
 }
 
 fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
@@ -212,26 +148,31 @@ fn scan_scopes(
     scan: &mut impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Vec<Scanned> {
     let mut scanned: Vec<Scanned> = Vec::new();
-    for variant in patches.iter().flat_map(|patch| patch.variants) {
-        if scanned
+    let scopes =
+        patches
             .iter()
-            .any(|done| ptr::eq(done.scope, variant.scope))
-        {
+            .flat_map(|patch| patch.variants)
+            .filter_map(|variant| match variant.locator {
+                Locator::Signature { scope, .. } => Some(scope),
+                Locator::Address(_) => None,
+            });
+    for scope in scopes {
+        if scanned.iter().any(|done| ptr::eq(done.scope, scope)) {
             continue;
         }
         let selected: Vec<usize> = slices
             .iter()
             .enumerate()
-            .filter(|(_, slice)| selects(variant.scope.select, slice.arch))
+            .filter(|(_, slice)| selects(scope.select, slice.arch))
             .map(|(index, _)| index)
             .collect();
         let results = if selected.is_empty() {
             Vec::new()
         } else {
-            scan(variant.scope, &selected)
+            scan(scope, &selected)
         };
         scanned.push(Scanned {
-            scope: variant.scope,
+            scope,
             slices: selected,
             results,
         });
@@ -251,6 +192,7 @@ fn lookup<'s>(scanned: &'s [Scanned], scope: &Scope, slice: usize) -> &'s Scan {
     &entry.results[position]
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 fn area_text(area: &Area) -> String {
     match area {
         Area::Whole => "(whole slice)".to_owned(),
@@ -265,6 +207,7 @@ fn area_text(area: &Area) -> String {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 // `start` is signed: a negative hit-relative offset can reach below the file.
 fn placed(start: i64, len: usize, within: &Range<usize>) -> Option<Range<usize>> {
     let start = usize::try_from(start).ok()?;
@@ -272,6 +215,7 @@ fn placed(start: i64, len: usize, within: &Range<usize>) -> Option<Range<usize>>
     (within.start <= start && end <= within.end).then_some(start..end)
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 fn wide(offset: usize) -> u64 {
     // Lossless: `usize` is never wider than 64 bits on a supported target.
     offset as u64

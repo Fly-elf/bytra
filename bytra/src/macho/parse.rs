@@ -17,6 +17,12 @@ pub(crate) struct Slice {
     segments: Vec<Segment>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
+pub(crate) struct Mapped {
+    pub(crate) offset: usize,
+    pub(crate) segment: Range<usize>,
+}
+
 struct Segment {
     name: String,
     range: Range<usize>,
@@ -170,6 +176,12 @@ impl Slice {
             range,
             segments: Vec::new(),
         }
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
+    #[expect(unused_variables, reason = "skeleton")]
+    pub(crate) fn map(&self, address: u64) -> Option<Mapped> {
+        todo!()
     }
 
     pub(crate) fn segment(&self, name: &str) -> Option<Range<usize>> {
