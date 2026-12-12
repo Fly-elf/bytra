@@ -427,9 +427,9 @@ mod codegen {
     mod model;
 
     pub(crate) use generate::generate;
-    #[expect(unused_imports, reason = "skeleton")]
-    pub(crate) use model::Place;
-    pub(crate) use model::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
+    pub(crate) use model::{
+        Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+    };
 }
 
 mod config {

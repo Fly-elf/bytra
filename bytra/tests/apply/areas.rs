@@ -1,6 +1,6 @@
-//! Restricting a patch to segments or sections.
+//! Restricting a patch to a list of segments and sections.
 
-use bytra::__private::{Area, Select};
+use bytra::__private::{Area, Place, Select};
 use bytra::{Arch, Matches, PatchErrorKind};
 
 use crate::harness::*;
@@ -40,7 +40,7 @@ fn the_whole_slice_is_searched_by_default() {
 fn a_segment_limits_the_search_to_its_bytes() {
     let run = run(
         &arm64(&EVERYWHERE),
-        [area_patch(Area::Segments(&["__TEXT"]))],
+        [area_patch(Area::Places(&[Place::Segment("__TEXT")]))],
     );
     assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(2))]);
     assert_eq!(written(&run), [TEXT, TEXT_CONST]);
@@ -48,7 +48,7 @@ fn a_segment_limits_the_search_to_its_bytes() {
 
 #[test]
 fn several_segments_are_searched_together() {
-    let area = Area::Segments(&["__TEXT", "__DATA"]);
+    let area = Area::Places(&[Place::Segment("__TEXT"), Place::Segment("__DATA")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(3))]);
     assert_eq!(written(&run), [TEXT, TEXT_CONST, DATA_CONST]);
@@ -56,7 +56,7 @@ fn several_segments_are_searched_together() {
 
 #[test]
 fn a_section_limits_the_search_to_its_bytes() {
-    let area = Area::Sections(&[("__TEXT", "__text")]);
+    let area = Area::Places(&[Place::Section("__TEXT", "__text")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(1))]);
     assert_eq!(written(&run), [TEXT]);
@@ -64,18 +64,21 @@ fn a_section_limits_the_search_to_its_bytes() {
 
 #[test]
 fn a_section_is_found_under_its_own_segment_only() {
-    let area = Area::Sections(&[("__DATA", "__const")]);
+    let area = Area::Places(&[Place::Section("__DATA", "__const")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(written(&run), [DATA_CONST]);
 
-    let area = Area::Sections(&[("__TEXT", "__const")]);
+    let area = Area::Places(&[Place::Section("__TEXT", "__const")]);
     let run = crate::harness::run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(written(&run), [TEXT_CONST]);
 }
 
 #[test]
 fn several_sections_are_searched_together() {
-    let area = Area::Sections(&[("__TEXT", "__text"), ("__DATA", "__const")]);
+    let area = Area::Places(&[
+        Place::Section("__TEXT", "__text"),
+        Place::Section("__DATA", "__const"),
+    ]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(2))]);
     assert_eq!(written(&run), [TEXT, DATA_CONST]);
@@ -83,7 +86,7 @@ fn several_sections_are_searched_together() {
 
 #[test]
 fn the_match_count_covers_every_range_of_the_area() {
-    let area = Area::Segments(&["__TEXT", "__DATA"]);
+    let area = Area::Places(&[Place::Segment("__TEXT"), Place::Segment("__DATA")]);
     let patch = single(
         "p",
         spec(SIG_PATTERN, DATA)
@@ -99,7 +102,7 @@ fn the_match_count_covers_every_range_of_the_area() {
 
 #[test]
 fn first_picks_the_lowest_offset_across_the_ranges_of_the_area() {
-    let area = Area::Segments(&["__DATA", "__TEXT"]);
+    let area = Area::Places(&[Place::Segment("__DATA"), Place::Segment("__TEXT")]);
     let patch = single(
         "p",
         spec(SIG_PATTERN, DATA).area(area).matches(Matches::First),
@@ -112,7 +115,7 @@ fn first_picks_the_lowest_offset_across_the_ranges_of_the_area() {
 fn a_match_outside_the_area_does_not_count() {
     let run = run(
         &arm64(&[DATA_CONST]),
-        [area_patch(Area::Segments(&["__TEXT"]))],
+        [area_patch(Area::Places(&[Place::Segment("__TEXT")]))],
     );
     assert_eq!(
         run.failures(),
@@ -125,7 +128,9 @@ fn a_match_straddling_the_end_of_the_area_is_not_found() {
     // `__text` ends at 0x1100: the signature starts inside it and ends outside.
     let run = run(
         &arm64(&[0x10fe]),
-        [area_patch(Area::Sections(&[("__TEXT", "__text")]))],
+        [area_patch(Area::Places(&[Place::Section(
+            "__TEXT", "__text",
+        )]))],
     );
     assert_eq!(
         run.failures(),
@@ -137,21 +142,21 @@ fn a_match_straddling_the_end_of_the_area_is_not_found() {
 fn a_segment_that_is_absent_is_a_missing_scope() {
     let run = run(
         &arm64(&EVERYWHERE),
-        [area_patch(Area::Segments(&["__NOPE"]))],
+        [area_patch(Area::Places(&[Place::Segment("__NOPE")]))],
     );
     assert_eq!(run.failures(), missing("__NOPE"));
 }
 
 #[test]
 fn a_section_that_is_absent_is_a_missing_scope_written_segment_comma_section() {
-    let area = Area::Sections(&[("__TEXT", "__nope")]);
+    let area = Area::Places(&[Place::Section("__TEXT", "__nope")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.failures(), missing("__TEXT,__nope"));
 }
 
 #[test]
 fn a_section_in_the_wrong_segment_is_a_missing_scope() {
-    let area = Area::Sections(&[("__LINKEDIT", "__text")]);
+    let area = Area::Places(&[Place::Section("__LINKEDIT", "__text")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.failures(), missing("__LINKEDIT,__text"));
 }
@@ -160,22 +165,31 @@ fn a_section_in_the_wrong_segment_is_a_missing_scope() {
 fn several_absent_areas_are_joined_in_the_error() {
     let run = run(
         &arm64(&EVERYWHERE),
-        [area_patch(Area::Segments(&["__A", "__B"]))],
+        [area_patch(Area::Places(&[
+            Place::Segment("__A"),
+            Place::Segment("__B"),
+        ]))],
     );
     assert_eq!(run.failures(), missing("__A | __B"));
 
-    let area = Area::Sections(&[("__TEXT", "__nope"), ("__TEXT", "__other")]);
+    let area = Area::Places(&[
+        Place::Section("__TEXT", "__nope"),
+        Place::Section("__TEXT", "__other"),
+    ]);
     let run = crate::harness::run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.failures(), missing("__TEXT,__nope | __TEXT,__other"));
 }
 
 #[test]
 fn absent_areas_are_ignored_while_one_is_present() {
-    let area = Area::Segments(&["__NOPE", "__TEXT"]);
+    let area = Area::Places(&[Place::Segment("__NOPE"), Place::Segment("__TEXT")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(written(&run), [TEXT, TEXT_CONST]);
 
-    let area = Area::Sections(&[("__TEXT", "__nope"), ("__TEXT", "__text")]);
+    let area = Area::Places(&[
+        Place::Section("__TEXT", "__nope"),
+        Place::Section("__TEXT", "__text"),
+    ]);
     let run = crate::harness::run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(written(&run), [TEXT]);
 }
@@ -184,14 +198,14 @@ fn absent_areas_are_ignored_while_one_is_present() {
 fn a_segment_without_file_bytes_is_a_missing_scope() {
     let run = run(
         &arm64(&EVERYWHERE),
-        [area_patch(Area::Segments(&["__PAGEZERO"]))],
+        [area_patch(Area::Places(&[Place::Segment("__PAGEZERO")]))],
     );
     assert_eq!(run.failures(), missing("__PAGEZERO"));
 }
 
 #[test]
 fn a_zerofill_section_is_a_missing_scope() {
-    let area = Area::Sections(&[("__DATA", "__bss")]);
+    let area = Area::Places(&[Place::Section("__DATA", "__bss")]);
     let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
     assert_eq!(run.failures(), missing("__DATA,__bss"));
 }
@@ -200,7 +214,7 @@ fn a_zerofill_section_is_a_missing_scope() {
 fn a_missing_scope_is_an_error_even_when_unmatched_slices_are_skipped() {
     let run = run_skipping(
         &arm64(&EVERYWHERE),
-        [area_patch(Area::Segments(&["__NOPE"]))],
+        [area_patch(Area::Places(&[Place::Segment("__NOPE")]))],
     );
     assert_eq!(run.failures(), missing("__NOPE"));
     assert_eq!(run.after, run.before);
@@ -211,7 +225,7 @@ fn a_missing_scope_is_an_error_even_when_the_variant_skips_unmatched() {
     let patch = single(
         "p",
         spec(SIG_PATTERN, DATA)
-            .area(Area::Segments(&["__NOPE"]))
+            .area(Area::Places(&[Place::Segment("__NOPE")]))
             .skip_unmatched(),
     );
     let run = run(&arm64(&EVERYWHERE), [patch]);
@@ -232,7 +246,7 @@ fn areas_are_resolved_inside_each_slice() {
     let patch = single(
         "p",
         spec(SIG_PATTERN, DATA)
-            .area(Area::Segments(&["__TEXT"]))
+            .area(Area::Places(&[Place::Segment("__TEXT")]))
             .skip_unmatched(),
     );
     let run = run(&bytes, [patch]);
@@ -257,7 +271,7 @@ fn an_area_on_one_arch_leaves_the_other_slices_unscanned_for_it() {
         "p",
         spec(SIG_PATTERN, DATA)
             .select(Select::Exact(Arch::Arm64))
-            .area(Area::Sections(&[("__TEXT", "__text")])),
+            .area(Area::Places(&[Place::Section("__TEXT", "__text")])),
     );
     let run = run(&bytes, [patch]);
     assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(1))]);
@@ -268,11 +282,11 @@ fn an_area_on_one_arch_leaves_the_other_slices_unscanned_for_it() {
 fn scopes_sharing_a_rule_identifier_do_not_clash() {
     let first = single(
         "a",
-        spec("{ de ad }", &[1]).area(Area::Segments(&["__TEXT"])),
+        spec("{ de ad }", &[1]).area(Area::Places(&[Place::Segment("__TEXT")])),
     );
     let second = single(
         "b",
-        spec("{ be ef }", &[2]).area(Area::Segments(&["__DATA"])),
+        spec("{ be ef }", &[2]).area(Area::Places(&[Place::Segment("__DATA")])),
     );
     let run = run(&arm64(&[TEXT, DATA_CONST]), [first, second]);
     assert_eq!(
@@ -306,4 +320,112 @@ fn patches_sharing_one_scope_each_use_their_own_rule() {
         ]
     );
     assert_eq!(run.changed(), vec![TEXT, TEXT + 2]);
+}
+
+#[test]
+fn a_mixed_list_searches_its_segments_and_sections_together() {
+    let area = Area::Places(&[Place::Segment("__DATA"), Place::Section("__TEXT", "__text")]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(2))]);
+    assert_eq!(written(&run), [TEXT, DATA_CONST]);
+}
+
+#[test]
+fn the_order_of_a_mixed_list_does_not_change_what_is_found() {
+    let area = Area::Places(&[Place::Section("__TEXT", "__text"), Place::Segment("__DATA")]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(2))]);
+    assert_eq!(written(&run), [TEXT, DATA_CONST]);
+}
+
+#[test]
+fn sections_of_one_segment_are_searched_together() {
+    let area = Area::Places(&[
+        Place::Section("__TEXT", "__text"),
+        Place::Section("__TEXT", "__const"),
+    ]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(run.entries(), vec![("p", Arch::Arm64, applied(2))]);
+    assert_eq!(written(&run), [TEXT, TEXT_CONST]);
+}
+
+#[test]
+fn a_mixed_list_leaves_out_what_it_does_not_name() {
+    let area = Area::Places(&[
+        Place::Segment("__LINKEDIT"),
+        Place::Section("__TEXT", "__const"),
+    ]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(written(&run), [TEXT_CONST, LINKEDIT]);
+}
+
+#[test]
+fn the_match_count_covers_the_segments_and_sections_of_a_mixed_list() {
+    let area = Area::Places(&[
+        Place::Segment("__TEXT"),
+        Place::Section("__DATA", "__const"),
+    ]);
+    let patch = single(
+        "p",
+        spec(SIG_PATTERN, DATA)
+            .area(area)
+            .matches(Matches::Exactly(2)),
+    );
+    let run = run(&arm64(&EVERYWHERE), [patch]);
+    assert_eq!(
+        run.failures(),
+        vec![("p", Some(Arch::Arm64), match_count(Matches::Exactly(2), 3))]
+    );
+}
+
+#[test]
+fn first_picks_the_lowest_offset_across_a_segment_and_a_section() {
+    let area = Area::Places(&[
+        Place::Section("__DATA", "__const"),
+        Place::Segment("__TEXT"),
+    ]);
+    let patch = single(
+        "p",
+        spec(SIG_PATTERN, DATA).area(area).matches(Matches::First),
+    );
+    let run = run(&arm64(&[DATA_CONST, TEXT_CONST]), [patch]);
+    assert_eq!(written(&run), [TEXT_CONST]);
+}
+
+#[test]
+fn a_mixed_list_ignores_an_absent_segment_while_a_section_is_present() {
+    let area = Area::Places(&[Place::Segment("__NOPE"), Place::Section("__TEXT", "__text")]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(written(&run), [TEXT]);
+}
+
+#[test]
+fn a_mixed_list_ignores_an_absent_section_while_a_segment_is_present() {
+    let area = Area::Places(&[Place::Section("__TEXT", "__nope"), Place::Segment("__DATA")]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(written(&run), [DATA_CONST]);
+}
+
+#[test]
+fn a_mixed_list_with_nothing_present_names_every_place_in_list_order() {
+    let area = Area::Places(&[Place::Section("__TEXT", "__nope"), Place::Segment("__NOPE")]);
+    let run = run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(run.failures(), missing("__TEXT,__nope | __NOPE"));
+
+    let area = Area::Places(&[Place::Segment("__NOPE"), Place::Section("__DATA", "__bss")]);
+    let run = crate::harness::run(&arm64(&EVERYWHERE), [area_patch(area)]);
+    assert_eq!(run.failures(), missing("__NOPE | __DATA,__bss"));
+}
+
+#[test]
+fn a_match_outside_every_place_of_a_mixed_list_does_not_count() {
+    let area = Area::Places(&[
+        Place::Segment("__LINKEDIT"),
+        Place::Section("__TEXT", "__text"),
+    ]);
+    let run = run(&arm64(&[TEXT_CONST, DATA_CONST]), [area_patch(area)]);
+    assert_eq!(
+        run.failures(),
+        vec![("p", Some(Arch::Arm64), match_count(Matches::All, 0))]
+    );
 }

@@ -1,7 +1,7 @@
 use std::ptr;
 
 use super::{Resolved, Scan, resolve};
-use crate::api::private::{Area, Scope, Select, Variant, leaf};
+use crate::api::private::{Area, Place, Scope, Select, Variant, leaf};
 use crate::api::{Entry, Matches, Patch, Status};
 use crate::macho::{Arch, Family, Slice};
 use crate::scan::Hit;
@@ -251,15 +251,33 @@ fn scan_runs_once_per_distinct_scope_with_its_slices_in_file_order() {
 #[test]
 fn missing_area_names_the_scope_as_written() {
     let cases = [
-        (Area::Segments(&["__TEXT"]), "__TEXT"),
+        (Area::Places(&[Place::Segment("__TEXT")]), "__TEXT"),
         (
-            Area::Segments(&["__TEXT", "__DATA_CONST"]),
+            Area::Places(&[Place::Segment("__TEXT"), Place::Segment("__DATA_CONST")]),
             "__TEXT | __DATA_CONST",
         ),
-        (Area::Sections(&[("__TEXT", "__text")]), "__TEXT,__text"),
         (
-            Area::Sections(&[("__TEXT", "__text"), ("__TEXT", "__const")]),
+            Area::Places(&[Place::Section("__TEXT", "__text")]),
+            "__TEXT,__text",
+        ),
+        (
+            Area::Places(&[
+                Place::Section("__TEXT", "__text"),
+                Place::Section("__TEXT", "__const"),
+            ]),
             "__TEXT,__text | __TEXT,__const",
+        ),
+        (
+            Area::Places(&[Place::Segment("__DATA"), Place::Section("__TEXT", "__text")]),
+            "__DATA | __TEXT,__text",
+        ),
+        (
+            Area::Places(&[
+                Place::Section("__TEXT", "__text"),
+                Place::Segment("__TEXT_EXEC"),
+                Place::Section("__DATA", "__const"),
+            ]),
+            "__TEXT,__text | __TEXT_EXEC | __DATA,__const",
         ),
         // Unreachable through `apply` (a whole slice is never missing): pins the chosen fallback text.
         (Area::Whole, "(whole slice)"),
@@ -288,7 +306,10 @@ fn missing_area_is_an_error_even_with_skip_enabled() {
             "p",
             Variant {
                 skip_unmatched: variant_skip,
-                ..variant(scope(Select::Any, Area::Segments(&["__TEXT"])), "p0")
+                ..variant(
+                    scope(Select::Any, Area::Places(&[Place::Segment("__TEXT")])),
+                    "p0",
+                )
             },
         );
         let (result, _) = run(&[p], &thin(), patcher_skip, |_, _| Scan::Missing);
@@ -310,7 +331,10 @@ fn missing_area_is_an_error_even_with_skip_enabled() {
 fn missing_area_fails_only_the_slice_without_it() {
     let p = patch(
         "p",
-        variant(scope(Select::Any, Area::Segments(&["__TEXT"])), "p0"),
+        variant(
+            scope(Select::Any, Area::Places(&[Place::Segment("__TEXT")])),
+            "p0",
+        ),
     );
     let (result, _) = run(&[p], &fat(), false, |_, index| match index {
         0 => Scan::Missing,
@@ -844,7 +868,7 @@ fn every_intersecting_pair_gives_one_overlap() {
 fn errors_come_per_patch_and_slice_then_overlaps_by_offset() {
     let slices = fat();
     let whole = any();
-    let segment = scope(Select::Any, Area::Segments(&["__TEXT"]));
+    let segment = scope(Select::Any, Area::Places(&[Place::Segment("__TEXT")]));
     let arm = exact(Arch::Arm64);
     let quad = |name, rule| {
         patch(

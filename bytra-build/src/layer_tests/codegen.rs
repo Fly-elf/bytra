@@ -2,7 +2,7 @@ use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::ToTokens;
 
 use crate::codegen::{
-    Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant, generate,
+    Area, Family, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant, generate,
 };
 use crate::error::{NameError, NameErrorKind};
 
@@ -14,6 +14,25 @@ fn scope(select: Select, area: Area, rules_file: &str) -> Scope {
         area,
         rules_file: rules_file.to_owned(),
     }
+}
+
+fn section_area(segment: &str, section: &str) -> Area {
+    Area::Places(vec![Place::Section(segment.to_owned(), section.to_owned())])
+}
+
+fn squeezed(src: &str) -> String {
+    src.split_whitespace()
+        .collect::<String>()
+        .replace(",]", "]")
+        .replace(",)", ")")
+}
+
+fn area_tokens(area: Area) -> String {
+    let module = one(
+        patch("p", None, vec![variant(0, &[0x90])]),
+        vec![scope(Select::Any, area, "scope_0.yarac")],
+    );
+    squeezed(&source(&module))
 }
 
 fn any_scope() -> Scope {
@@ -148,7 +167,7 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
         scopes: vec![
             scope(
                 Select::Family(Family::Arm64),
-                Area::Sections(vec![("__TEXT".to_owned(), "__text".to_owned())]),
+                section_area("__TEXT", "__text"),
                 "scope_0.yarac",
             ),
             scope(Select::Any, Area::Whole, "scope_1.yarac"),
@@ -207,12 +226,20 @@ fn every_select_maps_to_its_runtime_form() {
 fn every_area_maps_to_its_runtime_form() {
     let areas = [
         Area::Whole,
-        Area::Segments(vec!["__TEXT".to_owned()]),
-        Area::Segments(vec!["__TEXT".to_owned(), "__DATA".to_owned()]),
-        Area::Sections(vec![("__TEXT".to_owned(), "__text".to_owned())]),
-        Area::Sections(vec![
-            ("__TEXT".to_owned(), "__text".to_owned()),
-            ("__TEXT".to_owned(), "__const".to_owned()),
+        Area::Places(vec![Place::Segment("__TEXT".to_owned())]),
+        Area::Places(vec![
+            Place::Segment("__TEXT".to_owned()),
+            Place::Segment("__DATA".to_owned()),
+        ]),
+        section_area("__TEXT", "__text"),
+        Area::Places(vec![
+            Place::Section("__TEXT".to_owned(), "__text".to_owned()),
+            Place::Section("__TEXT".to_owned(), "__const".to_owned()),
+        ]),
+        Area::Places(vec![
+            Place::Segment("__DATA".to_owned()),
+            Place::Section("__TEXT".to_owned(), "__text".to_owned()),
+            Place::Segment("__AUTH".to_owned()),
         ]),
     ];
     let scopes: Vec<Scope> = areas
@@ -223,6 +250,70 @@ fn every_area_maps_to_its_runtime_form() {
     let variants = (0..scopes.len()).map(|n| variant(n, &[0x90])).collect();
     let src = source(&one(patch("all_areas", None, variants), scopes));
     insta::assert_snapshot!(src);
+}
+
+#[test]
+fn the_whole_slice_becomes_area_whole() {
+    let src = area_tokens(Area::Whole);
+    assert!(
+        src.contains("area:::bytra::__private::Area::Whole"),
+        "{src}"
+    );
+    assert!(!src.contains("Place"), "{src}");
+}
+
+#[test]
+fn a_segment_becomes_a_place_segment() {
+    let src = area_tokens(Area::Places(vec![Place::Segment("__TEXT".to_owned())]));
+    let expected =
+        r#"::bytra::__private::Area::Places(&[::bytra::__private::Place::Segment("__TEXT")])"#;
+    assert!(src.contains(expected), "{src}");
+}
+
+#[test]
+fn a_section_becomes_a_place_section_with_both_names() {
+    let src = area_tokens(section_area("__TEXT", "__text"));
+    let expected = r#"::bytra::__private::Area::Places(&[::bytra::__private::Place::Section("__TEXT","__text")])"#;
+    assert!(src.contains(expected), "{src}");
+}
+
+#[test]
+fn a_mixed_list_keeps_its_places_in_order() {
+    let src = area_tokens(Area::Places(vec![
+        Place::Segment("__DATA".to_owned()),
+        Place::Section("__TEXT".to_owned(), "__text".to_owned()),
+        Place::Section("__TEXT".to_owned(), "__const".to_owned()),
+        Place::Segment("__AUTH".to_owned()),
+    ]));
+    let expected = concat!(
+        r#"::bytra::__private::Area::Places(&["#,
+        r#"::bytra::__private::Place::Segment("__DATA"),"#,
+        r#"::bytra::__private::Place::Section("__TEXT","__text"),"#,
+        r#"::bytra::__private::Place::Section("__TEXT","__const"),"#,
+        r#"::bytra::__private::Place::Segment("__AUTH")"#,
+        "])"
+    );
+    assert!(src.contains(expected), "{src}");
+}
+
+#[test]
+fn place_names_are_emitted_as_string_literals_whatever_their_characters() {
+    let module = one(
+        patch("p", None, vec![variant(0, &[0x90])]),
+        vec![scope(
+            Select::Any,
+            section_area("__WEIRD\"seg", "se\\ct"),
+            "scope_0.yarac",
+        )],
+    );
+    let src = source(&module);
+    let strings: Vec<String> = literals(&src)
+        .iter()
+        .filter_map(|literal| syn::parse_str::<syn::LitStr>(&literal.to_string()).ok())
+        .map(|literal| literal.value())
+        .collect();
+    assert!(strings.contains(&"__WEIRD\"seg".to_owned()), "{src}");
+    assert!(strings.contains(&"se\\ct".to_owned()), "{src}");
 }
 
 #[test]
@@ -421,7 +512,7 @@ fn a_patch_with_several_variants_matches_its_snapshot() {
     let scopes = vec![
         scope(
             Select::Subtype(Subtype::Arm64e),
-            Area::Segments(vec!["__TEXT".to_owned()]),
+            Area::Places(vec![Place::Segment("__TEXT".to_owned())]),
             "scope_0.yarac",
         ),
         scope(Select::Family(Family::X86_64), Area::Whole, "scope_1.yarac"),
@@ -497,7 +588,7 @@ fn generated_code_uses_only_fully_qualified_paths() {
         scopes: vec![
             scope(
                 Select::Subtype(Subtype::Arm64eX1),
-                Area::Sections(vec![("__TEXT".to_owned(), "__text".to_owned())]),
+                section_area("__TEXT", "__text"),
                 "scope_0.yarac",
             ),
             scope(Select::Family(Family::X86_64), Area::Whole, "scope_1.yarac"),

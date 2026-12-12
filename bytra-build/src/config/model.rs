@@ -57,7 +57,6 @@ pub(crate) enum Arch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Place {
     Segment(String),
     Section(String, String),

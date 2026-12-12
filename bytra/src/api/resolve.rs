@@ -4,7 +4,7 @@ use std::ptr;
 
 use log::debug;
 
-use super::private::{Area, Scope, Select, Variant};
+use super::private::{Area, Place, Scope, Select, Variant};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
@@ -251,9 +251,18 @@ fn lookup<'s>(scanned: &'s [Scanned], scope: &Scope, slice: usize) -> &'s Scan {
     &entry.results[position]
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn area_text(area: &Area) -> String {
-    todo!()
+    match area {
+        Area::Whole => "(whole slice)".to_owned(),
+        Area::Places(places) => places
+            .iter()
+            .map(|place| match place {
+                Place::Segment(name) => (*name).to_owned(),
+                Place::Section(segment, section) => format!("{segment},{section}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" | "),
+    }
 }
 
 // `start` is signed: a negative hit-relative offset can reach below the file.

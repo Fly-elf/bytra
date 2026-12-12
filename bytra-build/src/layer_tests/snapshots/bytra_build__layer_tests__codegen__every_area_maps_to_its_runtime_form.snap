@@ -1,6 +1,5 @@
 ---
 source: bytra-build/src/layer_tests/codegen.rs
-assertion_line: 225
 expression: src
 ---
 const _: () = ::bytra::__private::check_version("0.1.0");
@@ -14,28 +13,52 @@ mod __scopes {
     #[allow(dead_code)]
     pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Any,
-        area: ::bytra::__private::Area::Segments(&["__TEXT"]),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Segment("__TEXT")],
+        ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_1.yarac")),
     };
     #[allow(dead_code)]
     pub(super) static SCOPE_2: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Any,
-        area: ::bytra::__private::Area::Segments(&["__TEXT", "__DATA"]),
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Segment("__TEXT"),
+                ::bytra::__private::Place::Segment("__DATA"),
+            ],
+        ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_2.yarac")),
     };
     #[allow(dead_code)]
     pub(super) static SCOPE_3: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Any,
-        area: ::bytra::__private::Area::Sections(&[("__TEXT", "__text")]),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Section("__TEXT", "__text")],
+        ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_3.yarac")),
     };
     #[allow(dead_code)]
     pub(super) static SCOPE_4: ::bytra::__private::Scope = ::bytra::__private::Scope {
         select: ::bytra::__private::Select::Any,
-        area: ::bytra::__private::Area::Sections(
-            &[("__TEXT", "__text"), ("__TEXT", "__const")],
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Section("__TEXT", "__text"),
+                ::bytra::__private::Place::Section("__TEXT", "__const"),
+            ],
         ),
         rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_4.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_5: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Segment("__DATA"),
+                ::bytra::__private::Place::Section("__TEXT", "__text"),
+                ::bytra::__private::Place::Segment("__AUTH"),
+            ],
+        ),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_5.yarac")),
     };
 }
 #[allow(dead_code)]
@@ -77,6 +100,14 @@ pub const ALL_AREAS: &::bytra::Patch = &::bytra::__private::leaf(
             },
             ::bytra::__private::Variant {
                 scope: &__scopes::SCOPE_4,
+                rule: "p0",
+                offset: 0,
+                data: b"\x90",
+                matches: ::bytra::Matches::All,
+                skip_unmatched: false,
+            },
+            ::bytra::__private::Variant {
+                scope: &__scopes::SCOPE_5,
                 rule: "p0",
                 offset: 0,
                 data: b"\x90",

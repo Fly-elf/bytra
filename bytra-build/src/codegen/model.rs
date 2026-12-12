@@ -26,13 +26,11 @@ pub(crate) enum Subtype {
     X86_64h,
 }
 
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Area {
     Whole,
     Places(Vec<Place>),
 }
 
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Place {
     Segment(String),
     Section(String, String),
