@@ -47,7 +47,6 @@ pub enum Arch {
 }
 
 impl Arch {
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(super) fn from_cpu(cpu_type: u32, cpu_subtype: u32) -> Option<Self> {
         let cpu_subtype = cpu_subtype & CPU_SUBTYPE_ID_MASK;
         Some(match (cpu_type, cpu_subtype) {

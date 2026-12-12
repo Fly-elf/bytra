@@ -19,11 +19,8 @@ mod fs {
     mod stage;
     mod write;
 
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use map::Map;
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use stage::Staged;
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use write::write;
 }
 
@@ -32,7 +29,6 @@ mod macho {
     mod parse;
 
     pub use arch::{Arch, Family};
-    #[cfg_attr(not(test), expect(unused_imports, reason = "skeleton"))]
     pub(crate) use parse::{Slice, parse};
 }
 

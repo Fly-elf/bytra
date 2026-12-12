@@ -1,17 +1,14 @@
 use std::ops::Range;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct Rules(yara_x::Rules);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct Hit {
     pub(crate) rule: String,
     pub(crate) offset: usize,
 }
 
 impl Rules {
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn load(blob: &[u8]) -> Self {
         match yara_x::Rules::deserialize(blob) {
             Ok(rules) => Self(rules),
@@ -22,7 +19,6 @@ impl Rules {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn scan(&self, data: &[u8], range: Range<usize>) -> Vec<Hit> {
         let start = range.start;
         let mut scanner = yara_x::Scanner::new(&self.0);

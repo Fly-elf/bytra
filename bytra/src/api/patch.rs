@@ -14,7 +14,7 @@ impl<'p> IntoIterator for &'p Patch {
     type IntoIter = iter::Once<&'p Patch>;
 
     fn into_iter(self) -> Self::IntoIter {
-        todo!()
+        iter::once(self)
     }
 }
 

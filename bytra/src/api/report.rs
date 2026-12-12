@@ -9,7 +9,7 @@ pub struct Report {
 impl Report {
     #[expect(missing_docs, reason = "skeleton")]
     pub fn entries(&self) -> &[Entry] {
-        todo!()
+        &self.entries
     }
 }
 

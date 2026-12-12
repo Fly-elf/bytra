@@ -192,7 +192,6 @@ fn signed_hex(value: i64) -> String {
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct Malformed(pub(crate) String);
 
 #[cfg(test)]
