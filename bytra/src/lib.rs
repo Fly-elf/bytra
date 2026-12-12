@@ -80,14 +80,14 @@
 //! | `debug` | The decisions behind a failure or a surprising result: slices found or dropped, segments and sections missing from a slice, hits found against hits expected, how the output was staged. |
 //! | `trace` | The flow, step by step: each scan, each write. |
 //!
-//! The `info` line reads:
+//! For example:
 //!
 //! ```text
 //! patching App into App-patched: disable-update-check
 //! ```
 //!
 //! There is no `warn` or `error` level: every failure is returned as an [`Error`], never logged.
-//! The `debug` and `trace` texts are meant for reading and may change in any release; do not parse
+//! All log texts, `info` included, are meant for reading and may change in any release; do not parse
 //! them. To compile the levels out, use the `max_level_*` and `release_max_level_*` features of
 //! `log`.
 //!

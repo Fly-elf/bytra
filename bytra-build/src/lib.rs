@@ -179,8 +179,8 @@
 //!
 //! Filter by crate, as above: the YARA compiler behind `bytra-build` also logs through `log`, and an
 //! unfiltered `debug` floods the output with its code generation. Cargo shows a build script's
-//! output only with `-vv`, or when the script fails. The `debug` and `trace` texts are meant for
-//! reading and may change between releases.
+//! output only with `-vv`, or when the script fails. All log texts, `info` included, are meant for
+//! reading and may change in any release; do not parse them.
 //!
 //! [`env_logger`]: https://docs.rs/env_logger
 //! [`log`]: https://docs.rs/log
