@@ -501,6 +501,9 @@ fn signature_file(
     at: Range<usize>,
 ) -> Result<Signature, ConfigError> {
     let (path, rule) = match text.rsplit_once("::") {
+        Some(("", _)) => {
+            return Err(error_at(at, ConfigErrorKind::EmptyPath("signature")));
+        }
         Some((_, "")) => {
             return Err(wrong_type(
                 at,
