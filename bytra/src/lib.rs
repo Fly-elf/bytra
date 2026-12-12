@@ -26,8 +26,8 @@
 //! `build.rs`, with `bytra-build` under `[build-dependencies]`:
 //!
 //! ```ignore
-//! fn main() {
-//!     bytra_build::compile("patches.toml").unwrap();
+//! fn main() -> Result<(), bytra_build::Error> {
+//!     bytra_build::compile("patches.toml")
 //! }
 //! ```
 //!

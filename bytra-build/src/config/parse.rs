@@ -8,7 +8,6 @@ use toml::{
 use super::{Arch, Area, Config, Matches, PatchDef, Spanned as Located};
 use crate::error::{ConfigError, ConfigErrorKind};
 
-#[cfg_attr(not(test), expect(dead_code, reason = "called by `PatchSet::load`"))]
 pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
     let (root, syntax) = DeTable::parse_recoverable(source);
     if !syntax.is_empty() {

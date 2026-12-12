@@ -6,7 +6,6 @@ use quote::{format_ident, quote};
 use super::{Area, Family, Matches, Module, Patch, Scope, Select, Subtype, Variant};
 use crate::error::{NameError, NameErrorKind};
 
-#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
     let idents = patch_idents(&module.patches)?;
 
