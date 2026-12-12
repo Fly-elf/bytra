@@ -26,7 +26,6 @@ pub(crate) struct PatchDef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Signature {
     Pattern(Spanned<String>),
     Rule(Spanned<String>),
@@ -43,7 +42,6 @@ pub(crate) enum Content {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) enum Value<T> {
     Inline(T),
     File(Spanned<PathBuf>),
