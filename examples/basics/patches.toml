@@ -97,3 +97,22 @@ segment = "__TEXT,__const"
 signature = { u32 = 0xac3e0002 }
 matches = 1
 data = { u32 = 0xac3e0003 }
+
+# `address` names a virtual address instead of searching for bytes; it needs `arch` (the same address maps to
+# different file bytes in each slice) and excludes `signature`, `segment`, `offset`, `matches` and
+# `skip_unmatched`. `expect` is the bytes the patch assumes are there: they must match before it writes. If the
+# bytes already equal `data` the patch is reported as `AlreadyApplied`, so applying twice is harmless.
+# demo/app.c's `max_clients` sits at this address because build.rs links its segment there.
+[client_limit_arm64]
+description = "Raise the client limit from 63 to 64 on arm64."
+arch = "arm64"
+address = 0x100100000
+expect = { u32 = 63 }
+data = { u32 = 64 }
+
+[client_limit_x86_64]
+description = "Raise the client limit from 63 to 64 on x86_64."
+arch = "x86_64"
+address = 0x100100000
+expect = { u32 = 63 }
+data = { u32 = 64 }
