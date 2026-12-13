@@ -4,6 +4,8 @@
 static const char greeting[] = "Hello from the demo app";
 static const char update_server[] = "updates.demo.example";
 static const char banner[] = "demo-app 1.0 (release)";
+static const char cdn_eu[] = "eu.cdn.demo.example";
+static const char cdn_us[] = "us.cdn.demo.example";
 // volatile: the value stays in the binary instead of being folded into the code.
 static const volatile uint32_t protocol_magic = 0xac3e0002;
 // A section of its own, which build.rs links at a fixed address so a patch can name it with `address`.
@@ -40,5 +42,7 @@ int main(void) {
     printf("banner: %s\n", banner);
     printf("protocol magic: 0x%08x\n", protocol_magic);
     printf("max_clients=%u\n", max_clients);
+    printf("cdn eu: %s\n", cdn_eu);
+    printf("cdn us: %s\n", cdn_us);
     return 0;
 }

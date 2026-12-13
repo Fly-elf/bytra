@@ -29,7 +29,7 @@ struct Decl<'s> {
     text: Range<usize>,
     global: bool,
     private: bool,
-    patterns: usize,
+    targets: usize,
 }
 
 pub(crate) struct CutRule {
@@ -100,7 +100,12 @@ impl<'s> YarFile<'s> {
                 text,
                 global: rule.flags.contains(RuleFlags::Global),
                 private: rule.flags.contains(RuleFlags::Private),
-                patterns: rule.patterns.as_ref().map_or(0, Vec::len),
+                targets: rule.patterns.as_ref().map_or(0, |patterns| {
+                    patterns
+                        .iter()
+                        .filter(|pattern| pattern.modifiers().private().is_none())
+                        .count()
+                }),
             })
             .collect();
         Ok(Self { source, rules })
@@ -130,7 +135,7 @@ impl<'s> YarFile<'s> {
         if decl.private {
             return Err(reject(CutErrorKind::Private));
         }
-        if decl.patterns != 1 {
+        if decl.targets == 0 {
             return Err(reject(CutErrorKind::NoTargetPattern));
         }
         let before = &self.source[decl.text.start..decl.ident.start];

@@ -103,6 +103,16 @@ signature = { u32 = 0xac3e0002 }
 matches = 1
 data = { u32 = 0xac3e0003 }
 
+# A rule may have several patterns. The patch writes at the matches of each one that is not `private`: the
+# rule's `$context` pattern only gates it. Both hosts have the same layout, so one `data` serves both; it is
+# as long as each, and `matches = 2` counts the two writes in each slice.
+[cdn-hosts]
+description = "Point both CDN hosts at the local edge."
+segment = "__TEXT,__const"
+signature = "@banner.yar::cdn_hosts"
+matches = 2
+data = { text = "edge.cdn.demo.local" }
+
 # `address` names a virtual address instead of searching for bytes; the same address maps to different file
 # bytes in each slice, so the arch comes from the variants here. It excludes `signature`, `segment`,
 # `offset`, `matches` and `skip_unmatched`. `expect` is the bytes the patch assumes are there: they must match

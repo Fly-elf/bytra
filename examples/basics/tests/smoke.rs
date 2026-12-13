@@ -9,8 +9,9 @@ use std::{
 
 use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
 use patches::{
-    CLIENT_LIMIT, EVERYDAY, EVERYDAY_ARM64, GREETING, LEGACY_BANNER, MORE_RETRIES, NO_UPDATE_CHECK,
-    PROTOCOL_MAGIC, RELEASE_BANNER, TRIAL_DAYS, UPDATE_CHECK_ARM64_ONLY, UPDATE_SERVER,
+    CDN_HOSTS, CLIENT_LIMIT, EVERYDAY, EVERYDAY_ARM64, GREETING, LEGACY_BANNER, MORE_RETRIES,
+    NO_UPDATE_CHECK, PROTOCOL_MAGIC, RELEASE_BANNER, TRIAL_DAYS, UPDATE_CHECK_ARM64_ONLY,
+    UPDATE_SERVER,
 };
 use tempfile::TempDir;
 
@@ -22,27 +23,39 @@ const ORIGINAL_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
     "protocol magic: 0xac3e0002\nmax_clients=63\n",
+    "cdn eu: eu.cdn.demo.example\ncdn us: us.cdn.demo.example\n",
 );
 const PATCHED_OUTPUT: &str = concat!(
     "Hello from bytra!\nretries: 10\nupdate check: off\ntrial days: 7\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
     "protocol magic: 0xac3e0002\nmax_clients=63\n",
+    "cdn eu: eu.cdn.demo.example\ncdn us: us.cdn.demo.example\n",
 );
 const TRIAL_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 30\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
     "protocol magic: 0xac3e0002\nmax_clients=63\n",
+    "cdn eu: eu.cdn.demo.example\ncdn us: us.cdn.demo.example\n",
 );
 const TYPED_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
     "update server: mirror.demo.internal\nbanner: demo-app 2.0 (patched)\n",
     "protocol magic: 0xac3e0003\nmax_clients=63\n",
+    "cdn eu: eu.cdn.demo.example\ncdn us: us.cdn.demo.example\n",
 );
 
 const LIMIT_OUTPUT: &str = concat!(
     "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
     "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
     "protocol magic: 0xac3e0002\nmax_clients=64\n",
+    "cdn eu: eu.cdn.demo.example\ncdn us: us.cdn.demo.example\n",
+);
+
+const HOSTS_OUTPUT: &str = concat!(
+    "Hello from the demo app\nretries: 3\nupdate check: on\ntrial days: 7\n",
+    "update server: updates.demo.example\nbanner: demo-app 1.0 (release)\n",
+    "protocol magic: 0xac3e0002\nmax_clients=63\n",
+    "cdn eu: edge.cdn.demo.local\ncdn us: edge.cdn.demo.local\n",
 );
 
 /// A copy of a demo binary `build.rs` wrote to `OUT_DIR`, in its own temp dir.
@@ -203,6 +216,43 @@ fn the_typed_value_patches_rewrite_the_strings_and_the_constant_in_each_slice() 
     resign(&demo.path);
     assert_runs(&demo.path, "arm64", TYPED_OUTPUT);
     assert_runs(&demo.path, "x86_64", TYPED_OUTPUT);
+}
+
+fn count(haystack: &[u8], needle: &str) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle.as_bytes())
+        .count()
+}
+
+#[test]
+fn the_multi_pattern_patch_rewrites_both_hosts_and_leaves_the_context_in_each_slice() {
+    let demo = Demo::copy("demo");
+    let banner = "demo-app 1.0 (release)";
+    assert_eq!(count(&demo.original, "eu.cdn.demo.example"), 2);
+    assert_eq!(count(&demo.original, "us.cdn.demo.example"), 2);
+    assert_eq!(count(&demo.original, banner), 2);
+
+    let report = Patcher::target(&demo.path)
+        .apply(CDN_HOSTS)
+        .expect("apply the multi-pattern patch");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("cdn-hosts", Arch::X86_64, Status::Applied { matches: 2 }),
+            ("cdn-hosts", Arch::Arm64, Status::Applied { matches: 2 }),
+        ]
+    );
+    let patched = fs::read(&demo.path).unwrap();
+    assert_eq!(count(&patched, "eu.cdn.demo.example"), 0);
+    assert_eq!(count(&patched, "us.cdn.demo.example"), 0);
+    assert_eq!(count(&patched, "edge.cdn.demo.local"), 4);
+    assert_eq!(count(&patched, banner), 2);
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "arm64", HOSTS_OUTPUT);
+    assert_runs(&demo.path, "x86_64", HOSTS_OUTPUT);
 }
 
 #[test]
