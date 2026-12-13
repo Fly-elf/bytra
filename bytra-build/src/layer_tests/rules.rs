@@ -1096,3 +1096,19 @@ fn compile_collects_every_failing_source_rule() {
     assert_eq!(errors.iter().map(|e| e.rule).collect::<Vec<_>>(), [0, 1]);
     assert!(errors.iter().all(|e| e.offset.is_some()));
 }
+
+#[test]
+fn compile_rejects_a_condition_naming_another_rule_of_the_same_call() {
+    let text = "rule r1 { strings: $a = { 02 } condition: $a and p0 }";
+
+    let errors = failed(&[rule("p0", "{01}"), source_rule("r1", text)]);
+
+    assert_eq!(
+        errors,
+        [RuleError {
+            rule: 1,
+            message: "unknown identifier `p0`: this identifier has not been declared".into(),
+            offset: Some(text.find("p0").unwrap()),
+        }]
+    );
+}
