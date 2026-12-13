@@ -917,6 +917,7 @@ mod asm;
 
 mod api {
     mod compile;
+    mod lower;
 
     pub use compile::compile;
 }
