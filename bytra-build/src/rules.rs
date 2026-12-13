@@ -131,7 +131,7 @@ impl<'s> YarFile<'s> {
             return Err(reject(CutErrorKind::Private));
         }
         if decl.patterns != 1 {
-            return Err(reject(CutErrorKind::PatternCount(decl.patterns)));
+            return Err(reject(CutErrorKind::NoTargetPattern));
         }
         let before = &self.source[decl.text.start..decl.ident.start];
         let after = &self.source[decl.ident.end..decl.text.end];

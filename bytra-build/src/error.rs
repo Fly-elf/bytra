@@ -146,8 +146,8 @@ pub(crate) enum CutErrorKind {
     NotFound(String),
     #[error("found {0} rules, expected one")]
     ManyRules(usize),
-    #[error("a rule must have exactly one pattern, found {0}")]
-    PatternCount(usize),
+    #[error("a rule needs a pattern that is not `private`: the patch writes at their matches")]
+    NoTargetPattern,
     #[error("`global` rules are not supported")]
     Global,
     #[error("`private` rules are not supported: they never report a match")]
