@@ -1,8 +1,8 @@
 //! Compiles a TOML patch file into Rust constants from a build script, for the [`bytra`] runtime.
 //!
 //! [`compile`] checks every patch and fails the build, at file, line and column, on any mistake;
-//! [`include_patches!`] then brings in one constant per patch. Keep `bytra` and `bytra-build` on
-//! the same version: the generated code does not compile otherwise.
+//! [`include_patches!`] then brings in one constant per patch or composite. Keep `bytra` and
+//! `bytra-build` on the same version: the generated code does not compile otherwise.
 //!
 //! `Cargo.toml`:
 //!
@@ -29,7 +29,8 @@
 //!
 //! # The patch file
 //!
-//! `patches.toml`, next to `Cargo.toml`. Each table is one patch:
+//! `patches.toml`, next to `Cargo.toml`. Each table is one patch, or a [composite](#composites) of
+//! patches:
 //!
 //! ```toml
 //! [disable-update-check]                    # name: constant DISABLE_UPDATE_CHECK
@@ -399,6 +400,70 @@
 //! An address changes with every build of the target: pair it with
 //! [`expect`](#checking-the-bytes-first), so another build fails instead of being corrupted.
 //!
+//! ## Composites
+//!
+//! A table with `patches` is a composite: one name and one constant for a set of other patches of
+//! the file, applied together.
+//!
+//! ```toml
+//! [client-limit]                               # ordinary patches, as above
+//! signature = "3F 00 00 00"
+//! data = "40"
+//!
+//! [retry-limit]
+//! signature = "3F 00 00 01"
+//! data = "41"
+//!
+//! [upstream-timeout]
+//! signature = "3F 00 00 02"
+//! data = "42"
+//!
+//! [hotfix-2-3-1]
+//! description = "Limits raised in 2.3.1."      # doc comment of the constant
+//! patches = ["client-limit", "retry-limit"]    # names of patches of this file
+//!
+//! [hotfix-2-3-2]
+//! patches = ["hotfix-2-3-1", "upstream-timeout"]   # a composite may list composites
+//! ```
+//!
+//! generates, besides the three patch constants:
+//!
+//! ```text
+//! pub const HOTFIX_2_3_1: &bytra::Patch    // client-limit, retry-limit
+//! pub const HOTFIX_2_3_2: &bytra::Patch    // client-limit, retry-limit, upstream-timeout
+//! ```
+//!
+//! Pass them to [`bytra::Patcher::apply`] like any patch: `apply([patches::HOTFIX_2_3_2])`.
+//!
+//! | Rule | |
+//! |---|---|
+//! | keys | `description` and `patches` only; a table holding `patches` is a composite, so it cannot also hold patch keys |
+//! | entries | names of a patch or composite of the same file, each at most once per list; `"other.toml::patch"` is not supported yet |
+//! | nesting | a composite may list composites, to any depth, as long as they do not list each other in a circle |
+//! | order | the leaves apply in the order the entries reach them, nested composites expanded in place |
+//! | a patch reached twice | applied once: `["hotfix-2-3-1", "client-limit"]` writes `client-limit` one time |
+//! | the children | stay patches of their own: their constants work alone, in `apply` or in other composites |
+//! | the constant | named as a patch is, from the table name; patch and composite names share one namespace, so two that give the same constant are an error |
+//! | the composite | adds no search, rule or bytes of its own: it only names the patches to apply |
+//!
+//! ### Applying a composite
+//!
+//! Which patches apply to a slice is still decided by each patch's [`arch`](#which-slices), so a
+//! composite can cover several architectures: list one patch per arch and each target gets the ones
+//! it has.
+//!
+//! | When applied | Result |
+//! |---|---|
+//! | a child selects no slice of the target | skipped, no error and no report entry: the target lacks its arch |
+//! | no child selects a slice | fails with [`PatchErrorKind::NotApplicable`], the error naming the composite |
+//! | a child fails otherwise (no match, wrong `expect`, …) | the usual error, naming the child |
+//! | the same child is also passed to `apply` | it is a request of its own: its `NotApplicable` is not skipped |
+//! | the report | one entry per patch and slice, as if the children had been passed one by one |
+//!
+//! With `arm64-limit` for `arch = "arm64"` and `x86-64-limit` for `arch = "x86_64"`, a composite of
+//! both applies `arm64-limit` to an arm64 binary and skips `x86-64-limit`; `apply` of the child
+//! `x86-64-limit` itself on that binary fails.
+//!
 //! ## Checking the bytes first
 //!
 //! `expect` is what the patch assumes is there. Every write is checked before anything is written,
@@ -442,10 +507,11 @@
 //! | `segment` | no | `"SEGMENT"`, `"SEGMENT,section"`, or an array of them | whole slice |
 //! | `matches` | no | `"all"`, `"first"` or integer ≥ 1 | `"all"` |
 //! | `skip_unmatched` | no | `true` or `false` | `false` |
-//! | `description` | no; on the patch only | string | |
+//! | `description` | no; on the patch or composite only | string | |
+//! | `patches` | makes the table a [composite](#composites); then the only other key is `description` | array of names of patches or composites of the file, none twice | |
 //! | `[name.<arch>]` | no | an [arch variant](#arch-variants): `arm64`, `x86_64`, `arm64e`, `"arm64e.x1"` or `x86_64h`, holding any of the keys above but `arch` and `description` | |
 //!
-//! Any other key is an error. Above the first patch the file may set `rules` and `data`, see
+//! Any other key is an error, and a composite takes no key but `description` and `patches`. Above the first patch the file may set `rules` and `data`, see
 //! [Files](#files).
 //!
 //! # Errors
@@ -511,6 +577,61 @@
 //! patches.toml:6:1: `signature` and `address` exclude each other (variant `arm64`)
 //! patches.toml:9:1: a variant takes its arch from its name: remove `arch`
 //! ```
+//!
+//! A [composite](#composites) is read first for its form, every mistake at its own place:
+//!
+//! ```toml
+//! [hotfix]
+//! patches = ["client-limit", "retry-limit", "client-limit"]
+//! owner = "me"
+//!
+//! [unplanned]
+//! patches = []
+//!
+//! [names]
+//! patches = ["client-limit", 7, "other.toml::limit"]
+//!
+//! [loose]
+//! patches = "client-limit"
+//! ```
+//!
+//! ```text
+//! patches.toml:2:43: `patches` lists `client-limit` twice
+//! patches.toml:3:1: a composite holds only `description` and `patches`: remove `owner`
+//! patches.toml:6:11: `patches` must not be empty
+//! patches.toml:9:28: `patches` must be an array of patch names
+//! patches.toml:9:31: patches from other files (`file.toml::patch`) are not supported yet
+//! patches.toml:12:11: `patches` must be an array of patch names
+//! ```
+//!
+//! Once the keys of the file are valid, the names are checked against the patches and composites
+//! of the file, at the entry:
+//!
+//! ```toml
+//! [hotfix]
+//! patches = ["client-limit", "retry-limt"]    # a typo
+//!
+//! [ping]
+//! patches = ["pong", "retry-limit"]
+//!
+//! [pong]
+//! patches = ["ping"]                          # closes the circle
+//! ```
+//!
+//! ```text
+//! patches.toml:10:28: unknown patch `retry-limt`
+//! patches.toml:16:12: composites form a cycle: ping → pong → ping
+//! ```
+//!
+//! | Composite problem | Reported at |
+//! |---|---|
+//! | a key other than `description`, `patches`, sub-tables included | the key |
+//! | `patches` not an array, or an entry not a string | the value, or the entry |
+//! | `patches = []` | the value |
+//! | `"file.toml::patch"` | the entry: other files are not supported yet |
+//! | a name listed twice in one list | the second entry |
+//! | a name that is no patch or composite of the file | the entry, once for each entry naming it |
+//! | a cycle, a composite listing itself included (`a → a`) | the entry that closes it, once per cycle |
 //!
 //! The files the patches name are read only once the patch file itself is valid. Their problems
 //! are reported where they are:
@@ -612,6 +733,11 @@
     "[`PatchErrorKind::NotApplicable`]: https://docs.rs/bytra/",
     env!("CARGO_PKG_VERSION"),
     "/bytra/enum.PatchErrorKind.html#variant.NotApplicable"
+)]
+#![doc = concat!(
+    "[`bytra::Patcher::apply`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/struct.Patcher.html#method.apply"
 )]
 #![doc = concat!(
     "[`include_patches!`]: https://docs.rs/bytra/",
