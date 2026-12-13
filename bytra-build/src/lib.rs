@@ -86,7 +86,7 @@
 //! rule release_banner                          // "@banner.yar::release_banner"
 //! {
 //!     strings:
-//!         $banner = "demo-app 1.0 (release)"   // the one pattern: its matches are the patch's
+//!         $banner = "demo-app 1.0 (release)"   // its matches are the patch's
 //!     condition:
 //!         #banner == 1 and filesize < 1KB      // kept: no match counts unless it holds
 //! }
@@ -102,11 +102,38 @@
 //!
 //! | In a rule | |
 //! |---|---|
-//! | patterns | exactly one: the patch writes at its matches |
-//! | condition | kept: the matches count only when it holds; `filesize` is the size of the section or segment searched (each of a list on its own), or of the whole slice |
+//! | patterns | one or more, at least one not `private`: the patch writes at the matches of every pattern that is not [`private`](#several-patterns-in-a-rule) |
+//! | condition | kept: the matches count only when it holds; `filesize` is the size of the section or segment searched (each of a list on its own), or of the whole slice; `at` and `in` offsets count from the start of that area |
 //! | other rules | cannot be referenced: the rule is taken out of its file and compiled alone |
-//! | `global`, `private` | not allowed |
+//! | `global` rule, `private` rule | not allowed (a `private` pattern is fine) |
 //! | `import`, `include` | not allowed anywhere in the file: no YARA modules are available |
+//!
+//! ### Several patterns in a rule
+//!
+//! A rule may have several patterns. The patch writes at every match of every pattern that is not
+//! `private`; a `private` pattern only gates the rule through its condition: it is checked, never
+//! written.
+//!
+//! ```yara
+//! rule cdn_hosts
+//! {
+//!     strings:
+//!         $context = "demo-app 1.0 (release)" private   // checked, never written
+//!         $eu = "eu.cdn.demo.example"                   // written at
+//!         $us = "us.cdn.demo.example"                   // written at
+//!     condition:
+//!         $context and ($eu or $us)
+//! }
+//! ```
+//!
+//! | | |
+//! |---|---|
+//! | where it writes | at each match of `$eu` and `$us`, never at `$context` |
+//! | `offset`, `data` | the same for every pattern, so the patterns to write at should share a layout |
+//! | `matches` | counts distinct offsets: two patterns matching at one offset are one place and one write |
+//! | `at`, `in`, `filesize` | count from the start of the searched area, not of the file |
+//! | no pattern that is not `private` | a build error at the rule's name: there is nothing to write at |
+//! | string and typed signatures | always one pattern |
 //!
 //! ## Where the bytes go
 //!
@@ -370,7 +397,9 @@
 //! | `"first"` | at least 1 match | the match at the lowest offset |
 //! | `2` | exactly 2 matches | every match |
 //!
-//! With `skip_unmatched = true` a slice with no match is skipped instead of failing;
+//! A match is a distinct offset: two patterns of a [rule](#several-patterns-in-a-rule) matching at
+//! one offset count once. With `skip_unmatched = true` a slice with no match is skipped instead of
+//! failing;
 //! [`bytra::Patcher::skip_unmatched`] does the same for every patch.
 //!
 //! ## Patching at an address
@@ -781,7 +810,7 @@
 //! | file missing, unreadable or empty, `.yar` or `.s` file not UTF-8 | the value naming it, once |
 //! | no rule, several rules, no rule of that name | the value naming the file |
 //! | syntax error, `import`, `include` in a `.yar` file | their line and column in the file, once |
-//! | `global`, `private`, not exactly one pattern | the rule's name in the file |
+//! | `global` rule, `private` rule, no pattern that is not `private` | the rule's name in the file |
 //! | invalid pattern, reference to another rule | its line and column in the file |
 //! | any rule error in a `{ rule }` | its line and column inside the TOML string (its start when the error has no place or the string holds `\` escapes) |
 //! | assembly error in a `.s` file | its line and column in the file |
@@ -804,12 +833,12 @@
 //! data = { u32 = 0xac3e0003 }
 //! ```
 //!
-//! with no `data/banner.txt`, and a rule `release_banner` with two patterns, fails with:
+//! with no `data/banner.txt`, and a rule `release_banner` whose only pattern is `private`, fails with:
 //!
 //! ```text
 //! patches.toml:6:8: cannot read `data/banner.txt`: No such file or directory (os error 2)
 //! patches.toml:12:21: unknown identifier `magic_count`: this identifier has not been declared
-//! rules/banner.yar:1:6: a rule must have exactly one pattern, found 2
+//! rules/banner.yar:1:6: a rule needs a pattern that is not `private`: the patch writes at their matches
 //! ```
 //!
 //! The patch file comes first, then the included patch files in the order `include` reaches them,

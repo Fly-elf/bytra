@@ -512,6 +512,169 @@ fn hits_of_other_rules_are_not_counted() {
     assert_eq!(offsets(&resolved), vec![0x20]);
 }
 
+fn distinct_run(
+    matches: Matches,
+    found: &[usize],
+    data: &'static [u8],
+) -> Result<Resolved, Vec<PatchError>> {
+    let p = patch(
+        "p",
+        Sig {
+            matches,
+            data,
+            ..variant(any(), "p0")
+        },
+    );
+    let found: Vec<(&str, usize)> = found.iter().map(|&offset| ("p0", offset)).collect();
+    run(&[p], &thin(), false, |_, _| hits(&found)).0
+}
+
+#[test]
+fn hits_at_one_offset_from_several_patterns_count_once() {
+    let cases: [(Matches, &[usize], &[u64]); 6] = [
+        (Matches::Exactly(1), &[0x10, 0x10], &[0x10]),
+        (Matches::Exactly(1), &[0x10, 0x10, 0x10], &[0x10]),
+        (Matches::Exactly(2), &[0x10, 0x10, 0x20], &[0x10, 0x20]),
+        (
+            Matches::Exactly(2),
+            &[0x20, 0x10, 0x20, 0x10],
+            &[0x10, 0x20],
+        ),
+        (
+            Matches::All,
+            &[0x30, 0x10, 0x30, 0x10, 0x20],
+            &[0x10, 0x20, 0x30],
+        ),
+        (Matches::First, &[0x10, 0x10], &[0x10]),
+    ];
+    for (matches, found, expected) in cases {
+        let case = format!("{matches:?} with hits {found:x?}");
+
+        let resolved = ok(distinct_run(matches, found, &[0x90]));
+
+        assert_eq!(
+            resolved.report.entries,
+            vec![entry("p", Arch::Arm64, applied(expected.len()))],
+            "{case}"
+        );
+        assert_eq!(offsets(&resolved), expected, "{case}");
+    }
+}
+
+#[test]
+fn first_writes_the_lowest_offset_across_patterns() {
+    let resolved = ok(distinct_run(
+        Matches::First,
+        &[0x30, 0x20, 0x10, 0x20, 0x10],
+        &[0x90],
+    ));
+
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64, applied(1))]
+    );
+    assert_eq!(writes(&resolved), vec![(0x10, &[0x90][..])]);
+}
+
+#[test]
+fn match_count_reports_the_distinct_offsets_found() {
+    let cases: [(Matches, &[usize], usize); 5] = [
+        (Matches::Exactly(2), &[0x10, 0x10], 1),
+        (Matches::Exactly(3), &[0x10, 0x10, 0x20, 0x20], 2),
+        (Matches::Exactly(1), &[0x10, 0x10, 0x20, 0x20, 0x20], 2),
+        (Matches::Exactly(2), &[0x10, 0x20, 0x30, 0x30, 0x30], 3),
+        (Matches::Exactly(2), &[0x10, 0x20, 0x20, 0x10, 0x30], 3),
+    ];
+    for (matches, found, count) in cases {
+        let case = format!("{matches:?} with hits {found:x?}");
+
+        let result = distinct_run(matches, found, &[0x90]);
+
+        assert_eq!(
+            errors(result),
+            vec![error(
+                "p",
+                Some(Arch::Arm64),
+                PatchErrorKind::MatchCount {
+                    expected: matches,
+                    found: count
+                }
+            )],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn hits_at_one_offset_do_not_overlap_themselves() {
+    let resolved = ok(distinct_run(
+        Matches::All,
+        &[0x10, 0x10, 0x10],
+        &[1, 2, 3, 4],
+    ));
+
+    assert_eq!(writes(&resolved), vec![(0x10, &[1, 2, 3, 4][..])]);
+}
+
+#[test]
+fn hits_at_different_intersecting_offsets_still_overlap_beside_repeated_ones() {
+    let result = distinct_run(Matches::All, &[0x10, 0x10, 0x12, 0x12], &[0, 0, 0, 0]);
+
+    assert_eq!(errors(result), vec![overlap("p", "p", 0x12)]);
+}
+
+#[test]
+fn hits_of_other_rules_at_the_same_offset_do_not_merge_with_the_patch_rule() {
+    let p = patch(
+        "p",
+        Sig {
+            matches: Matches::Exactly(2),
+            ..variant(any(), "p0")
+        },
+    );
+    let (result, _) = run(&[p], &thin(), false, |_, _| {
+        hits(&[("p1", 0x10), ("p0", 0x10), ("p1", 0x20), ("p0", 0x10)])
+    });
+
+    assert_eq!(
+        errors(result),
+        vec![error(
+            "p",
+            Some(Arch::Arm64),
+            PatchErrorKind::MatchCount {
+                expected: Matches::Exactly(2),
+                found: 1
+            }
+        )]
+    );
+}
+
+#[test]
+fn offsets_are_counted_per_slice() {
+    let p = patch(
+        "p",
+        Sig {
+            matches: Matches::Exactly(1),
+            ..variant(any(), "p0")
+        },
+    );
+    let slices = fat();
+    let (result, _) = run(&[p], &slices, false, |_, index| {
+        let start = slices[index].range.start;
+        hits(&[("p0", start + 0x10), ("p0", start + 0x10)])
+    });
+    let resolved = ok(result);
+
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("p", Arch::X86_64, applied(1)),
+            entry("p", Arch::Arm64, applied(1)),
+        ]
+    );
+    assert_eq!(offsets(&resolved), vec![0x10, 0x1010]);
+}
+
 #[test]
 fn unmatched_slice_is_skipped_when_either_skip_flag_is_set() {
     for (patcher_skip, variant_skip) in [(true, false), (false, true), (true, true)] {

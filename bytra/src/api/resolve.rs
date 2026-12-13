@@ -223,6 +223,8 @@ fn resolve_variant(
                 .filter(|hit| hit.rule == rule)
                 .map(|hit| hit.offset)
                 .collect();
+            offsets.sort_unstable();
+            offsets.dedup();
             let found = offsets.len();
             debug!(
                 "{} on {}: {found} hits, expected {matches:?}",
@@ -249,7 +251,6 @@ fn resolve_variant(
                 }));
                 return;
             }
-            offsets.sort_unstable();
             if matches == Matches::First {
                 offsets.truncate(1);
             }
