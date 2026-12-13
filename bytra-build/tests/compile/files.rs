@@ -499,6 +499,137 @@ fn a_rejected_rule_is_reported_at_its_identifier_in_the_file() {
     );
 }
 
+const NO_TARGET: &str =
+    "a rule needs a pattern that is not `private`: the patch writes at their matches";
+
+#[test]
+fn a_rule_file_without_a_target_pattern_is_reported_at_its_identifier() {
+    let cases = [
+        "\nrule bare { condition: true }\n",
+        "\nrule hidden { strings: $a = { 01 } private condition: $a }\n",
+        "\nrule hidden { strings: $a = { 01 } private $b = \"x\" private condition: $a or $b }\n",
+    ];
+    for yar in cases {
+        let krate = Crate::with_config("[p]\nsignature = \"@f.yar\"\ndata = \"01\"\n");
+        krate.write("f.yar", yar);
+
+        let outcome = krate.compile(CONFIG);
+
+        assert_eq!(
+            outcome.unwrap_err().display,
+            format!("f.yar:2:6: {NO_TARGET}"),
+            "{yar:?}"
+        );
+        assert!(!krate.bytra_dir().join("patches.rs").exists(), "{yar:?}");
+    }
+}
+
+#[test]
+fn an_inline_rule_without_a_target_pattern_is_reported_inside_the_toml_string() {
+    let config = "[p]\nsignature = { rule = \'\'\'\nrule hidden {\n  strings: $a = { 01 } private\n  condition: $a\n}\n\'\'\' }\ndata = \"02\"\n";
+    let krate = Crate::with_config(config);
+
+    let outcome = krate.compile(CONFIG);
+
+    assert_eq!(
+        outcome.unwrap_err().display,
+        format!("patches.toml:3:6: {NO_TARGET}")
+    );
+}
+
+#[test]
+fn a_rule_file_with_several_patterns_compiles_and_matches_any_of_them() {
+    let yar = "rule alt { strings: $a = { 01 02 } $b = \"hi\" condition: $a or $b }\n";
+    let krate = Crate::with_config("[p]\nsignature = \"@alt.yar\"\ndata = \"01\"\n");
+    krate.write("alt.yar", yar);
+
+    krate.compile(CONFIG).unwrap_ok();
+
+    let only = BTreeSet::from(["p0".to_owned()]);
+    assert_eq!(krate.matching_rules("scope_0.yarac", b"\x01\x02"), only);
+    assert_eq!(krate.matching_rules("scope_0.yarac", b"say hi"), only);
+    assert!(krate.matching_rules("scope_0.yarac", b"\x01 ho").is_empty());
+}
+
+#[test]
+fn an_inline_rule_with_several_patterns_compiles_and_matches_any_of_them() {
+    let config = "[p]\nsignature = { rule = \"rule alt { strings: $a = { 01 02 } $b = \\\"hi\\\" condition: $a or $b }\" }\ndata = \"01\"\n";
+    let krate = Crate::with_config(config);
+
+    krate.compile(CONFIG).unwrap_ok();
+
+    let only = BTreeSet::from(["p0".to_owned()]);
+    assert_eq!(krate.matching_rules("scope_0.yarac", b"\x01\x02"), only);
+    assert_eq!(krate.matching_rules("scope_0.yarac", b"say hi"), only);
+    assert!(krate.matching_rules("scope_0.yarac", b"\x01 ho").is_empty());
+}
+
+#[test]
+fn a_private_pattern_gates_the_rule_in_a_file_and_inline() {
+    let gated =
+        "rule gated { strings: $ctx = \"ctx\" private $t = { 01 02 } condition: $ctx and $t }";
+    let config = format!(
+        "[a]\nsignature = \"@gated.yar\"\ndata = \"01\"\n\n[b]\nsignature = {{ rule = \'\'\'\n{gated}\n\'\'\' }}\ndata = \"02\"\n"
+    );
+    let krate = Crate::with_config(&config);
+    krate.write("gated.yar", gated);
+
+    krate.compile(CONFIG).unwrap_ok();
+
+    let both = BTreeSet::from(["p0".to_owned(), "p1".to_owned()]);
+    assert_eq!(krate.matching_rules("scope_0.yarac", b"ctx\x01\x02"), both);
+    assert!(
+        krate
+            .matching_rules("scope_0.yarac", b"\x01\x02")
+            .is_empty()
+    );
+    assert!(krate.matching_rules("scope_0.yarac", b"ctx").is_empty());
+}
+
+#[test]
+fn a_multi_pattern_rule_generates_the_module_of_a_single_pattern_one() {
+    let multi = "[p]\nsignature = \"@alt.yar\"\ndata = \"aa bb\"\n";
+    let single = "[p]\nsignature = \"01 02\"\ndata = \"aa bb\"\n";
+    let yar = "rule alt { strings: $a = { 01 02 } $b = { 03 04 } condition: any of them }\n";
+
+    let generated = generated_for(multi, &[("alt.yar", yar.as_bytes())]);
+
+    assert_eq!(generated, generated_for(single, &[]));
+}
+
+#[test]
+fn rules_with_several_patterns_and_single_pattern_ones_share_a_scope_blob() {
+    let config = "\
+[a]
+signature = \"@r.yar::alt\"
+data = \"aa\"
+
+[b]
+signature = \"@r.yar::one\"
+data = \"bb\"
+
+[c]
+signature = \"05\"
+data = \"cc\"
+";
+    let krate = Crate::with_config(config);
+    krate.write(
+        "r.yar",
+        &format!("rule alt {{ strings: $a = {{ 07 }} $b = {{ 08 }} condition: $a and $b }}\n{ONE}"),
+    );
+
+    krate.compile(CONFIG).unwrap_ok();
+
+    assert_eq!(
+        krate.matching_rules("scope_0.yarac", b"\x07\x08\x01\x02\x05"),
+        BTreeSet::from(["p0".to_owned(), "p1".to_owned(), "p2".to_owned()])
+    );
+    assert_eq!(
+        krate.matching_rules("scope_0.yarac", b"\x07\x01\x02"),
+        BTreeSet::from(["p1".to_owned()])
+    );
+}
+
 #[test]
 fn an_unknown_identifier_in_a_cut_rule_is_reported_where_the_file_writes_it() {
     let krate = Crate::with_config("[p]\nsignature = \"@f.yar::main\"\ndata = \"01\"\n");

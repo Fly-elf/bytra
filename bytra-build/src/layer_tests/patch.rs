@@ -1487,6 +1487,8 @@ data = \"02\"
 
 const ONE: &str = "rule one { strings: $a = { 01 02 } condition: $a }\n";
 const TWO: &str = "rule two { strings: $a = { 03 04 } condition: $a }\n";
+const NO_TARGET: &str =
+    "a rule needs a pattern that is not `private`: the patch writes at their matches";
 const BLOB: [u8; 7] = [0x00, 0xff, 0x0a, 0x0d, 0x0a, 0xc3, 0x28];
 const NOT_UTF8: [u8; 3] = [0xff, 0xfe, b'x'];
 
@@ -2023,15 +2025,16 @@ fn load_reports_a_rejected_rule_at_its_identifier_in_the_rule_file() {
             "hidden",
             "`private` rules are not supported: they never report a match",
         ),
+        ("rule empty { condition: true }", "empty", NO_TARGET),
         (
-            "rule empty { condition: true }",
-            "empty",
-            "a rule must have exactly one pattern, found 0",
+            "rule hidden { strings: $a = { 01 } private condition: $a }",
+            "hidden",
+            NO_TARGET,
         ),
         (
-            "rule many { strings: $a = { 01 } $b = { 02 } condition: $a }",
-            "many",
-            "a rule must have exactly one pattern, found 2",
+            "rule hidden { strings: $a = { 01 } private $b = { 02 } private condition: $a and $b }",
+            "hidden",
+            NO_TARGET,
         ),
     ];
     for (rule, ident, message) in cases {
@@ -2253,6 +2256,85 @@ fn load_reports_a_rejected_inline_rule_at_its_identifier_in_the_string() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "gate"));
     assert_eq!(diagnostics[0].message, "`global` rules are not supported");
+}
+
+#[test]
+fn load_reports_an_inline_rule_without_a_target_pattern_at_its_identifier() {
+    let cases = [
+        ("rule bare { condition: true }", "bare"),
+        (
+            "rule hidden { strings: $a = { 01 } private condition: $a }",
+            "hidden",
+        ),
+        (
+            "rule hidden { strings: $a = { 01 } private $b = \\\"x\\\" private condition: any of them }",
+            "hidden",
+        ),
+    ];
+    for (rule, ident) in cases {
+        let src = patch_using("signature", &format!("{{ rule = \"{rule}\" }}"));
+
+        let (fx, diagnostics) = err_with(&src, &[]);
+
+        assert_eq!(diagnostics.len(), 1, "{rule}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, ident));
+        assert_eq!(diagnostics[0].message, NO_TARGET, "{rule}");
+    }
+}
+
+#[test]
+fn load_accepts_an_inline_rule_with_several_patterns() {
+    let src = patch_using(
+        "signature",
+        "{ rule = \"rule alt { strings: $a = { 0a 0b } $b = \\\"hi\\\" condition: any of them }\" }",
+    );
+
+    let (_fx, set) = ok_with(&src, &[]);
+
+    assert_eq!(set.patches().len(), 1);
+    let found = hits(&set.scopes()[0], b"\x0a\x0b hi");
+    assert_eq!(found["p0"], vec![0..2, 3..5]);
+}
+
+#[test]
+fn load_keeps_the_condition_of_an_inline_rule_with_a_private_pattern() {
+    let src = patch_using(
+        "signature",
+        "{ rule = \"rule gated { strings: $ctx = \\\"ctx\\\" private $t = { 0a 0b } condition: $ctx and $t }\" }",
+    );
+
+    let (_fx, set) = ok_with(&src, &[]);
+
+    let found = hits(&set.scopes()[0], b"ctx\x0a\x0b");
+    assert_eq!(found["p0"], vec![3..5]);
+    assert!(hits(&set.scopes()[0], b"\x0a\x0b").is_empty());
+    assert!(hits(&set.scopes()[0], b"ctx").is_empty());
+}
+
+#[test]
+fn load_accepts_a_rule_file_with_several_patterns() {
+    let yar =
+        "// header\nrule alt { strings: $a = { 01 02 } $b = { 03 04 } condition: $a or $b }\n";
+    let src = patch_using("signature", "\"@f.yar\"");
+
+    let (_fx, set) = ok_with(&src, &[("f.yar", yar.as_bytes())]);
+
+    let found = hits(&set.scopes()[0], &[0x03, 0x04, 0x00, 0x01, 0x02]);
+    assert_eq!(found["p0"], vec![0..2, 3..5]);
+}
+
+#[test]
+fn load_accepts_a_named_rule_with_a_private_pattern_next_to_a_plain_one() {
+    let yar = format!(
+        "{ONE}rule gated {{ strings: $ctx = \"ctx\" private $t = {{ 03 04 }} condition: $ctx and $t }}\n"
+    );
+    let src = patch_using("signature", "\"@f.yar::gated\"");
+
+    let (_fx, set) = ok_with(&src, &[("f.yar", yar.as_bytes())]);
+
+    let found = hits(&set.scopes()[0], b"ctx\x03\x04");
+    assert_eq!(found["p0"], vec![3..5]);
+    assert!(hits(&set.scopes()[0], b"\x03\x04").is_empty());
 }
 
 #[test]
