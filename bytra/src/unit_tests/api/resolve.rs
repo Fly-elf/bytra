@@ -2093,7 +2093,7 @@ fn a_scope_is_scanned_on_the_union_of_the_slices_its_variants_serve_across_patch
         "narrowed",
         vec![tagged(shared, "a", A), tagged(subtype, "b", B)],
     );
-    let whole = patch("whole", variant(shared, "a"));
+    let whole = patch_of("whole", vec![tagged(shared, "a", A)]);
 
     let (result, calls) = run(&[narrowed], &slices, false, |_, index| {
         ab_hits(&slices, index)
@@ -2298,14 +2298,14 @@ fn signature_and_address_variants_of_one_patch_serve_different_slices() {
 
 #[test]
 fn expect_and_already_applied_are_judged_by_the_serving_variant() {
-    let (bytes, slices) = mapped_fat(&[], &[(0x100, &[9])]);
+    let (bytes, slices) = mapped_fat(&[], &[(0x1000, &[9])]);
     let first = slices[0].range.start as u64;
     let p = patch_of(
         "p",
         vec![
-            expecting(selecting(at(BASE + 0x100, &[1]), Select::Any), &[0]),
+            expecting(selecting(at(BASE + 0x1000, &[1]), Select::Any), &[0]),
             expecting(
-                selecting(at(BASE + 0x100, &[9]), Select::Exact(Arch::X86_64)),
+                selecting(at(BASE + 0x1000, &[9]), Select::Exact(Arch::X86_64)),
                 &[0],
             ),
         ],
@@ -2318,5 +2318,5 @@ fn expect_and_already_applied_are_judged_by_the_serving_variant() {
             entry("p", Arch::X86_64, Status::AlreadyApplied),
         ]
     );
-    assert_eq!(writes(&resolved), vec![(first + 0x100, &[1][..])]);
+    assert_eq!(writes(&resolved), vec![(first + 0x1000, &[1][..])]);
 }
