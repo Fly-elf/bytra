@@ -9,9 +9,9 @@ mod synth;
 
 use synth::*;
 
-use super::{Resolved, Scan, resolve, serving};
+use super::{Expanded, Resolved, Scan, expand, resolve, serving};
 use crate::api::patch::Body;
-use crate::api::private::{Area, Locator, Place, Scope, Select, Variant, leaf};
+use crate::api::private::{Area, Locator, Place, Scope, Select, Variant, group, leaf};
 use crate::api::{Entry, Matches, Patch, Status};
 use crate::macho::{Arch, Family, Slice, parse};
 use crate::scan::Hit;
@@ -2327,4 +2327,426 @@ fn expect_and_already_applied_are_judged_by_the_serving_variant() {
         ]
     );
     assert_eq!(writes(&resolved), vec![(first + 0x1000, &[1][..])]);
+}
+
+// Composites: `expand` flattens groups into distinct leaves; `resolve` skips and fails by the composite rules.
+fn grp(name: &'static str, leaves: &[&'static Patch]) -> &'static Patch {
+    Box::leak(Box::new(group(name, Vec::leak(leaves.to_vec()))))
+}
+
+// Leaves of equal name are structurally equal: same name, same variant over an equal scope.
+fn plain(name: &'static str) -> &'static Patch {
+    patch(name, variant(any(), "p0"))
+}
+
+type Leaves = Vec<(&'static str, bool)>;
+type Groups = Vec<(&'static str, Vec<usize>)>;
+
+fn shape(expanded: &Expanded<'_>) -> (Leaves, Groups) {
+    (
+        expanded
+            .leaves
+            .iter()
+            .map(|leaf| (leaf.patch.name, leaf.direct))
+            .collect(),
+        expanded
+            .groups
+            .iter()
+            .map(|group| (group.patch.name, group.leaves.clone()))
+            .collect(),
+    )
+}
+
+#[test]
+fn expanding_nothing_gives_nothing() {
+    let (leaves, groups) = shape(&expand(&[]));
+    assert!(leaves.is_empty());
+    assert!(groups.is_empty());
+}
+
+#[test]
+fn leaves_alone_expand_to_themselves_directly_in_request_order() {
+    let patches = [plain("b"), plain("a"), plain("c")];
+    let expanded = expand(&patches);
+    assert_eq!(
+        shape(&expanded),
+        (vec![("b", true), ("a", true), ("c", true)], vec![])
+    );
+    assert!(ptr::eq(expanded.leaves[0].variants, only_slice(patches[0])));
+}
+
+fn only_slice(patch: &Patch) -> &'static [Variant] {
+    match patch.body {
+        Body::Leaf(variants) => variants,
+        Body::Group(_) => panic!("not a leaf"),
+    }
+}
+
+#[test]
+fn a_group_expands_to_its_leaves_which_are_not_direct() {
+    let g = grp("g", &[plain("a"), plain("b")]);
+    assert_eq!(
+        shape(&expand(&[g])),
+        (vec![("a", false), ("b", false)], vec![("g", vec![0, 1])])
+    );
+}
+
+#[test]
+fn a_group_expands_in_place_among_other_requests() {
+    let g = grp("g", &[plain("a"), plain("b")]);
+    let patches = [plain("x"), g, plain("y")];
+    assert_eq!(
+        shape(&expand(&patches)),
+        (
+            vec![("x", true), ("a", false), ("b", false), ("y", true)],
+            vec![("g", vec![1, 2])]
+        )
+    );
+}
+
+#[test]
+fn a_leaf_requested_before_its_group_is_direct_and_listed_once() {
+    let g = grp("g", &[plain("a"), plain("b")]);
+    assert_eq!(
+        shape(&expand(&[plain("a"), g])),
+        (vec![("a", true), ("b", false)], vec![("g", vec![0, 1])])
+    );
+}
+
+#[test]
+fn a_leaf_requested_after_its_group_is_still_direct() {
+    let g = grp("g", &[plain("a"), plain("b")]);
+    assert_eq!(
+        shape(&expand(&[g, plain("a")])),
+        (vec![("a", true), ("b", false)], vec![("g", vec![0, 1])])
+    );
+}
+
+#[test]
+fn a_group_whose_leaves_are_all_requested_makes_them_all_direct() {
+    let g = grp("g", &[plain("a"), plain("b")]);
+    assert_eq!(
+        shape(&expand(&[plain("a"), plain("b"), g])),
+        (vec![("a", true), ("b", true)], vec![("g", vec![0, 1])])
+    );
+}
+
+#[test]
+fn groups_sharing_a_leaf_list_it_once_and_both_point_at_it() {
+    let first = grp("first", &[plain("a"), plain("b")]);
+    let second = grp("second", &[plain("b"), plain("c")]);
+    assert_eq!(
+        shape(&expand(&[first, second])),
+        (
+            vec![("a", false), ("b", false), ("c", false)],
+            vec![("first", vec![0, 1]), ("second", vec![1, 2])]
+        )
+    );
+}
+
+#[test]
+fn groups_are_listed_in_request_order() {
+    let first = grp("first", &[plain("a")]);
+    let second = grp("second", &[plain("b")]);
+    let (_, groups) = shape(&expand(&[second, first]));
+    assert_eq!(groups, vec![("second", vec![0]), ("first", vec![1])]);
+}
+
+#[test]
+fn leaves_are_told_apart_by_structure_not_by_address() {
+    let one = plain("a");
+    let other = plain("a");
+    assert!(!ptr::eq(one, other));
+    let (leaves, _) = shape(&expand(&[one, grp("g", &[other])]));
+    assert_eq!(leaves, vec![("a", true)]);
+}
+
+#[test]
+fn leaves_of_one_name_but_another_body_stay_distinct() {
+    let changed = patch(
+        "a",
+        Sig {
+            data: &[7],
+            ..variant(any(), "p0")
+        },
+    );
+    let (leaves, _) = shape(&expand(&[plain("a"), grp("g", &[changed])]));
+    assert_eq!(leaves, vec![("a", true), ("a", false)]);
+}
+
+fn x86_thin() -> Vec<Slice> {
+    vec![Slice::new(Arch::X86_64, 0..0x1000)]
+}
+
+fn abc_hits(slices: &[Slice], index: usize) -> Scan {
+    let start = slices[index].range.start;
+    hits(&[
+        ("a", start + 0x10),
+        ("b", start + 0x20),
+        ("c", start + 0x30),
+    ])
+}
+
+fn arm_only(name: &'static str) -> &'static Patch {
+    patch(name, variant(exact(Arch::Arm64), name))
+}
+
+fn anywhere(name: &'static str) -> &'static Patch {
+    patch(name, variant(any(), name))
+}
+
+fn run_abc(patches: &[&Patch], slices: &[Slice]) -> (Result<Resolved, Vec<PatchError>>, Calls) {
+    run(patches, slices, false, |_, index| abc_hits(slices, index))
+}
+
+#[test]
+fn a_leaf_reached_only_through_a_group_is_skipped_without_entry_error_or_scan() {
+    let (a, b) = (arm_only("a"), anywhere("b"));
+    let (result, calls) = run_abc(&[grp("g", &[a, b])], &x86_thin());
+    let resolved = ok(result);
+
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("b", Arch::X86_64, applied(1))]
+    );
+    assert_eq!(writes(&resolved), vec![(0x20, &[0x90][..])]);
+    assert_eq!(
+        calls,
+        vec![(ptr::from_ref(scope_of(only_variant(b))), vec![0])]
+    );
+}
+
+#[test]
+fn a_direct_leaf_that_selects_no_slice_fails_even_when_a_group_holds_it() {
+    let (a, b) = (arm_only("a"), anywhere("b"));
+    let g = grp("g", &[a, b]);
+    for request in [[g, a], [a, g]] {
+        let (result, _) = run_abc(&request, &x86_thin());
+        assert_eq!(
+            errors(result),
+            vec![error("a", None, PatchErrorKind::NotApplicable)]
+        );
+    }
+}
+
+#[test]
+fn a_group_with_no_applicable_leaf_fails_by_its_own_name_without_scanning() {
+    let g = grp("g", &[arm_only("a"), arm_only("b")]);
+    let (result, calls) = run(&[g], &x86_thin(), false, |_, _| unreachable!());
+    assert_eq!(
+        errors(result),
+        vec![error("g", None, PatchErrorKind::NotApplicable)]
+    );
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn a_group_with_no_slice_to_apply_to_at_all_fails() {
+    let g = grp("g", &[anywhere("a")]);
+    let (result, _) = run(&[g], &[], false, |_, _| unreachable!());
+    assert_eq!(
+        errors(result),
+        vec![error("g", None, PatchErrorKind::NotApplicable)]
+    );
+}
+
+#[test]
+fn groups_with_no_applicable_leaf_fail_in_request_order() {
+    let first = grp("first", &[arm_only("a")]);
+    let second = grp("second", &[arm_only("b")]);
+    let (result, _) = run_abc(&[second, first], &x86_thin());
+    assert_eq!(
+        errors(result),
+        vec![
+            error("second", None, PatchErrorKind::NotApplicable),
+            error("first", None, PatchErrorKind::NotApplicable),
+        ]
+    );
+}
+
+#[test]
+fn a_group_fails_after_the_errors_of_the_leaves() {
+    let g = grp("g", &[arm_only("a")]);
+    let c = anywhere("missing");
+    let (result, _) = run_abc(&[g, c], &x86_thin());
+    assert_eq!(
+        errors(result),
+        vec![
+            error(
+                "missing",
+                Some(Arch::X86_64),
+                PatchErrorKind::MatchCount {
+                    expected: Matches::All,
+                    found: 0
+                }
+            ),
+            error("g", None, PatchErrorKind::NotApplicable),
+        ]
+    );
+}
+
+#[test]
+fn a_failing_applicable_leaf_is_the_only_error_of_its_group() {
+    let g = grp("g", &[arm_only("a"), anywhere("missing")]);
+    let (result, _) = run_abc(&[g], &x86_thin());
+    assert_eq!(
+        errors(result),
+        vec![error(
+            "missing",
+            Some(Arch::X86_64),
+            PatchErrorKind::MatchCount {
+                expected: Matches::All,
+                found: 0
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_leaf_whose_scope_is_missing_still_makes_its_group_applicable() {
+    let g = grp("g", &[arm_only("a"), anywhere("b")]);
+    let (result, _) = run(&[g], &x86_thin(), false, |_, _| Scan::Missing);
+    assert_eq!(
+        errors(result),
+        vec![error(
+            "b",
+            Some(Arch::X86_64),
+            PatchErrorKind::ScopeMissing {
+                scope: "(whole slice)".to_owned()
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_leaf_skipped_for_no_match_still_makes_its_group_applicable() {
+    let g = grp("g", &[arm_only("a"), anywhere("b")]);
+    let (result, _) = run(&[g], &x86_thin(), true, |_, _| hits(&[]));
+    assert_eq!(
+        ok(result).report.entries,
+        vec![entry("b", Arch::X86_64, Status::Skipped)]
+    );
+}
+
+#[test]
+fn an_already_applied_leaf_still_makes_its_group_applicable() {
+    let b = patch("b", expecting_sig(0, &[1], &[0]));
+    let g = grp("g", &[arm_only("a"), b]);
+    let mut bytes = sig_bytes(&[]);
+    bytes[0x10] = 1;
+    let (result, _) = run_on(&[g], &x86_thin(), &bytes, false, |_, _| {
+        hits(&[("p0", 0x10)])
+    });
+    let resolved = ok(result);
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("b", Arch::X86_64, Status::AlreadyApplied)]
+    );
+    assert!(resolved.writes.is_empty());
+}
+
+#[test]
+fn a_leaf_shared_by_groups_and_requested_directly_resolves_and_scans_once() {
+    let (a, b, c) = (anywhere("a"), anywhere("b"), anywhere("c"));
+    let patches = [grp("first", &[a, b]), grp("second", &[b, c]), b];
+    let (result, calls) = run_abc(&patches, &thin());
+    let resolved = ok(result);
+
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("a", Arch::Arm64, applied(1)),
+            entry("b", Arch::Arm64, applied(1)),
+            entry("c", Arch::Arm64, applied(1)),
+        ]
+    );
+    assert_eq!(resolved.writes.len(), 3);
+    assert_eq!(calls.len(), 3);
+}
+
+#[test]
+fn leaves_of_one_group_on_one_scope_scan_it_once() {
+    let shared = any();
+    let g = grp(
+        "g",
+        &[
+            patch("a", variant(shared, "a")),
+            patch("b", variant(shared, "b")),
+        ],
+    );
+    let (result, calls) = run_abc(&[g], &thin());
+    ok(result);
+    assert_eq!(calls, vec![(ptr::from_ref(shared), vec![0])]);
+}
+
+#[test]
+fn entries_list_the_leaves_in_expanded_order_by_slice() {
+    let g = grp("g", &[anywhere("a"), anywhere("b")]);
+    let patches = [anywhere("c"), g];
+    let (result, _) = run_abc(&patches, &fat());
+    assert_eq!(
+        ok(result).report.entries,
+        vec![
+            entry("c", Arch::X86_64, applied(1)),
+            entry("c", Arch::Arm64, applied(1)),
+            entry("a", Arch::X86_64, applied(1)),
+            entry("a", Arch::Arm64, applied(1)),
+            entry("b", Arch::X86_64, applied(1)),
+            entry("b", Arch::Arm64, applied(1)),
+        ]
+    );
+}
+
+#[test]
+fn each_slice_of_a_fat_file_gets_the_leaves_of_a_group_that_serve_it() {
+    let g = grp("g", &[arm_only("a"), anywhere("b")]);
+    let (result, _) = run_abc(&[g], &fat());
+    assert_eq!(
+        ok(result).report.entries,
+        vec![
+            entry("a", Arch::Arm64, applied(1)),
+            entry("b", Arch::X86_64, applied(1)),
+            entry("b", Arch::Arm64, applied(1)),
+        ]
+    );
+}
+
+#[test]
+fn overlapping_leaves_of_different_groups_fail_by_leaf_name() {
+    let first = grp(
+        "first",
+        &[patch(
+            "a",
+            Sig {
+                data: &[1, 1],
+                ..variant(any(), "a")
+            },
+        )],
+    );
+    let second = grp(
+        "second",
+        &[patch(
+            "b",
+            Sig {
+                data: &[2, 2],
+                ..variant(any(), "b")
+            },
+        )],
+    );
+    let (result, _) = run(&[first, second], &thin(), false, |_, _| {
+        hits(&[("a", 0x10), ("b", 0x11)])
+    });
+    assert_eq!(errors(result), vec![overlap("b", "a", 0x11)]);
+}
+
+#[test]
+fn identical_writes_of_leaves_of_different_groups_are_merged() {
+    let first = grp("first", &[anywhere("a")]);
+    let second = grp("second", &[anywhere("b")]);
+    let (result, _) = run(&[first, second], &thin(), false, |_, _| {
+        hits(&[("a", 0x10), ("b", 0x10)])
+    });
+    let resolved = ok(result);
+    assert_eq!(writes(&resolved), vec![(0x10, &[0x90][..])]);
+    assert_eq!(resolved.report.entries.len(), 2);
 }
