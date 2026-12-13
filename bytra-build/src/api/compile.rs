@@ -17,11 +17,11 @@ use std::{
 
 use log::{debug, info};
 
+use super::lower;
 use crate::codegen;
-use crate::config;
-use crate::diagnostic::{Diagnostic, Location};
+use crate::diagnostic::Diagnostic;
 use crate::error::Error;
-use crate::patch::{self, PatchSet};
+use crate::patch::PatchSet;
 
 /// Compiles the patch file at `path`, and the files it includes, into the module `bytra`'s
 /// [`include_patches!`] includes.
@@ -114,131 +114,26 @@ pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
 
 fn build(path: &Path) -> Result<(Vec<PathBuf>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let out_dir = env::var_os("OUT_DIR").map(PathBuf::from).ok_or_else(|| {
-        vec![message(
+        vec![Diagnostic::unplaced(
             "OUT_DIR is not set: call bytra_build::compile from a build script".to_owned(),
         )]
     })?;
     let set = PatchSet::load(path)?;
-    let module = module(&set);
+    let module = lower::module(&set);
     let source = codegen::generate(&module, env!("CARGO_PKG_VERSION")).map_err(|errors| {
         errors
             .iter()
-            .map(|error| Diagnostic {
-                location: Some(name_location(&set, error.patch)),
-                message: error.to_string(),
-            })
+            .map(|error| Diagnostic::at(lower::name_location(&set, error.patch), error.to_string()))
             .collect::<Vec<_>>()
     })?;
 
     let dir = out_dir.join("bytra");
     fs::create_dir_all(&dir).map_err(|error| io_diagnostic(&dir, &error))?;
     for (index, scope) in set.scopes().iter().enumerate() {
-        write(&dir.join(format!("scope_{index}.yarac")), &scope.rules)?;
+        write(&dir.join(lower::rules_file(index)), &scope.rules)?;
     }
     write(&dir.join("patches.rs"), source.as_bytes())?;
     Ok((set.files().to_vec(), set.warnings().to_vec()))
-}
-
-fn module(set: &PatchSet) -> codegen::Module {
-    let scopes = set
-        .scopes()
-        .iter()
-        .enumerate()
-        .map(|(index, scope)| codegen::Scope {
-            select: select(scope.arch),
-            area: area(&scope.area),
-            rules_file: format!("scope_{index}.yarac"),
-        })
-        .collect();
-    let patches = set.patches().iter().map(patch).collect();
-    let composites = set.composites().iter().map(composite).collect();
-    codegen::Module {
-        scopes,
-        patches,
-        composites,
-    }
-}
-
-fn select(arch: Option<config::Arch>) -> codegen::Select {
-    match arch {
-        None => codegen::Select::Any,
-        Some(config::Arch::Arm64) => codegen::Select::Family(codegen::Family::Arm64),
-        Some(config::Arch::X86_64) => codegen::Select::Family(codegen::Family::X86_64),
-        Some(config::Arch::Arm64e) => codegen::Select::Subtype(codegen::Subtype::Arm64e),
-        Some(config::Arch::Arm64eX1) => codegen::Select::Subtype(codegen::Subtype::Arm64eX1),
-        Some(config::Arch::X86_64h) => codegen::Select::Subtype(codegen::Subtype::X86_64h),
-    }
-}
-
-fn area(places: &[config::Place]) -> codegen::Area {
-    if places.is_empty() {
-        return codegen::Area::Whole;
-    }
-    codegen::Area::Places(
-        places
-            .iter()
-            .map(|place| match place {
-                config::Place::Segment(name) => codegen::Place::Segment(name.clone()),
-                config::Place::Section(segment, section) => {
-                    codegen::Place::Section(segment.clone(), section.clone())
-                }
-            })
-            .collect(),
-    )
-}
-
-fn patch(patch: &patch::Patch) -> codegen::Patch {
-    codegen::Patch {
-        name: patch.name.clone(),
-        description: patch.description.clone(),
-        variants: patch
-            .variants
-            .iter()
-            .map(|variant| codegen::Variant {
-                select: select(variant.arch),
-                locator: match &variant.locator {
-                    patch::Locator::Signature {
-                        scope,
-                        rule,
-                        offset,
-                        matches,
-                        skip_unmatched,
-                    } => codegen::Locator::Signature {
-                        scope: *scope,
-                        rule: rule.clone(),
-                        offset: *offset,
-                        matches: match matches {
-                            config::Matches::All => codegen::Matches::All,
-                            config::Matches::First => codegen::Matches::First,
-                            config::Matches::Exactly(n) => codegen::Matches::Exactly(*n),
-                        },
-                        skip_unmatched: *skip_unmatched,
-                    },
-                    patch::Locator::Address(address) => codegen::Locator::Address(*address),
-                },
-                data: variant.data.clone(),
-                expect: variant.expect.clone(),
-            })
-            .collect(),
-        public: patch.public,
-    }
-}
-
-fn composite(composite: &patch::Composite) -> codegen::Composite {
-    codegen::Composite {
-        name: composite.name.clone(),
-        description: composite.description.clone(),
-        leaves: composite.leaves.clone(),
-    }
-}
-
-fn name_location(set: &PatchSet, index: usize) -> Location {
-    match set.patches().get(index) {
-        Some(patch) => patch.location.clone(),
-        None => set.composites()[index - set.patches().len()]
-            .location
-            .clone(),
-    }
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {
@@ -248,12 +143,5 @@ fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {
 }
 
 fn io_diagnostic(path: &Path, error: &io::Error) -> Vec<Diagnostic> {
-    vec![message(format!("{}: {error}", path.display()))]
-}
-
-fn message(message: String) -> Diagnostic {
-    Diagnostic {
-        location: None,
-        message,
-    }
+    vec![Diagnostic::unplaced(format!("{}: {error}", path.display()))]
 }

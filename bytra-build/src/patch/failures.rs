@@ -2,7 +2,7 @@ use std::{collections::HashSet, path::Path};
 
 use super::files::Files;
 use super::tree::Tree;
-use crate::diagnostic::{Diagnostic, Location};
+use crate::diagnostic::Diagnostic;
 
 #[derive(Default)]
 pub(super) struct Failures {
@@ -51,12 +51,5 @@ impl Failures {
             }
         }
         unique
-    }
-}
-
-pub(super) fn at(location: Location, message: String) -> Diagnostic {
-    Diagnostic {
-        location: Some(location),
-        message,
     }
 }
