@@ -76,6 +76,7 @@ fn address_module(variants: Vec<Variant>) -> Module {
     Module {
         scopes: vec![],
         patches: vec![patch("at_address", None, variants)],
+        composites: vec![],
     }
 }
 
@@ -103,6 +104,7 @@ fn named(names: &[&str]) -> Module {
     Module {
         scopes: vec![any_scope()],
         patches: names.iter().map(|name| simple(name)).collect(),
+        composites: vec![],
     }
 }
 
@@ -110,6 +112,7 @@ fn one(patch: Patch, scopes: Vec<Scope>) -> Module {
     Module {
         scopes,
         patches: vec![patch],
+        composites: vec![],
     }
 }
 
@@ -178,6 +181,7 @@ fn an_empty_module_is_only_the_version_check() {
     let src = source(&Module {
         scopes: vec![],
         patches: vec![],
+        composites: vec![],
     });
     assert!(src.contains(r#"check_version("0.1.0")"#), "{src}");
     assert!(!src.contains("static"), "{src}");
@@ -231,6 +235,7 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
                 }],
             },
         ],
+        composites: vec![],
     };
     insta::assert_snapshot!(source(&module));
 }
@@ -638,6 +643,7 @@ fn generated_code_uses_only_fully_qualified_paths() {
             Some("Paths."),
             vec![variant(0, &[1]), variant(1, &[2])],
         )],
+        composites: vec![],
     };
     let src = source(&module);
     assert!(
@@ -772,6 +778,7 @@ fn names_are_checked_before_any_code_is_built() {
     let module = Module {
         scopes: vec![],
         patches: vec![patch("1bad", None, vec![variant(5, &[0x90])])],
+        composites: vec![],
     };
     assert_eq!(name_errors(&module), vec![invalid(0, "1bad")]);
 }
@@ -1042,6 +1049,7 @@ fn an_address_patch_matches_its_snapshot() {
     let module = Module {
         scopes: vec![],
         patches: vec![patch("client_limit", Some("Raise the limit."), variants)],
+        composites: vec![],
     };
     insta::assert_snapshot!(source(&module));
 }

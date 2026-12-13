@@ -4,6 +4,7 @@ use std::{fmt, ops::Range, path::PathBuf};
 pub(crate) struct Config {
     pub(crate) settings: Settings,
     pub(crate) patches: Vec<PatchDef>,
+    pub(crate) composites: Vec<CompositeDef>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,6 +18,13 @@ pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
     pub(crate) variants: Vec<VariantDef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompositeDef {
+    pub(crate) name: Spanned<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) children: Vec<Spanned<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

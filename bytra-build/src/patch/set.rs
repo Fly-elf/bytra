@@ -10,7 +10,7 @@ use super::failures::{Failures, at};
 use super::files::Files;
 use super::place::{Places, locate};
 use super::signature::{self, RuleSource, Yars};
-use super::{Locator, Patch, Scope, Variant};
+use super::{Composite, Locator, Patch, Scope, Variant};
 use crate::config::{
     self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef,
 };
@@ -18,6 +18,7 @@ use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
     patches: Vec<Patch>,
+    composites: Vec<Composite>,
     scopes: Vec<Scope>,
     files: Vec<PathBuf>,
     warnings: Vec<Diagnostic>,
@@ -69,6 +70,11 @@ impl PatchSet {
 
     pub(crate) fn patches(&self) -> &[Patch] {
         &self.patches
+    }
+
+    #[expect(dead_code, reason = "skeleton")]
+    pub(crate) fn composites(&self) -> &[Composite] {
+        &self.composites
     }
 
     pub(crate) fn scopes(&self) -> &[Scope] {
@@ -343,6 +349,7 @@ impl<'a> Build<'a> {
             .collect();
         Ok(PatchSet {
             patches: self.patches,
+            composites: Vec::new(),
             scopes: self.scopes,
             files,
             warnings: self.warnings,

@@ -5,7 +5,8 @@ use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 
 use super::{
-    Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+    Area, Composite, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype,
+    Variant,
 };
 use crate::error::{NameError, NameErrorKind};
 
@@ -159,6 +160,12 @@ fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
             const { &[#(#variants),*] },
         );
     }
+}
+
+#[expect(dead_code, reason = "skeleton")]
+#[expect(unused_variables, reason = "skeleton")]
+fn composite_item(composite: &Composite, ident: &Ident, leaves: &[&Ident]) -> TokenStream {
+    todo!()
 }
 
 fn variant(variant: &Variant) -> TokenStream {

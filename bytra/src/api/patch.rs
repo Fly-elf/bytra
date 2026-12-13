@@ -36,7 +36,13 @@ use super::private::Variant;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Patch {
     pub(super) name: &'static str,
-    pub(super) variants: &'static [Variant],
+    pub(super) body: Body,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Body {
+    Leaf(&'static [Variant]),
+    Group(&'static [&'static Patch]),
 }
 
 impl<'p> IntoIterator for &'p Patch {

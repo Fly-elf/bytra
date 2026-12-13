@@ -8,6 +8,7 @@ use toml::{
 use super::{Config, Settings, Spanned as Located};
 use crate::error::{ConfigError, ConfigErrorKind};
 
+mod composite;
 mod fields;
 mod patch;
 mod scalar;
@@ -67,7 +68,11 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
     }
 
     if errors.is_empty() {
-        Ok(Config { settings, patches })
+        Ok(Config {
+            settings,
+            patches,
+            composites: Vec::new(),
+        })
     } else {
         Err(errors)
     }

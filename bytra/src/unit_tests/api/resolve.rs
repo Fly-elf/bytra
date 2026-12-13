@@ -10,6 +10,7 @@ mod synth;
 use synth::*;
 
 use super::{Resolved, Scan, resolve, serving};
+use crate::api::patch::Body;
 use crate::api::private::{Area, Locator, Place, Scope, Select, Variant, leaf};
 use crate::api::{Entry, Matches, Patch, Status};
 use crate::macho::{Arch, Family, Slice, parse};
@@ -81,6 +82,13 @@ fn variant(scope: &'static Scope, rule: &'static str) -> Sig {
 
 fn patch(name: &'static str, variant: impl Into<Variant>) -> &'static Patch {
     Box::leak(Box::new(leaf(name, Vec::leak(vec![variant.into()]))))
+}
+
+fn only_variant(patch: &Patch) -> &'static Variant {
+    match patch.body {
+        Body::Leaf([variant]) => variant,
+        _ => panic!("not a single-variant leaf"),
+    }
 }
 
 fn scope_of(variant: &Variant) -> &'static Scope {
@@ -704,7 +712,7 @@ fn writes_are_sorted_by_offset_across_patches_and_slices() {
     let slices = fat();
     let (result, _) = run(&[a, b], &slices, false, |scope, index| {
         let start = slices[index].range.start;
-        if ptr::eq(scope, scope_of(&a.variants[0])) {
+        if ptr::eq(scope, scope_of(only_variant(a))) {
             hits(&[("p0", start + 0x30)])
         } else {
             hits(&[("p0", start + 0x20), ("p0", start + 0x40)])

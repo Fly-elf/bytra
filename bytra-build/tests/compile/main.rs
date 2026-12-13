@@ -3,6 +3,7 @@
 
 mod address;
 mod asm;
+mod composites;
 mod errors;
 mod files;
 mod generated;

@@ -142,7 +142,11 @@ fn module(set: &PatchSet) -> codegen::Module {
         })
         .collect();
     let patches = set.patches().iter().map(patch).collect();
-    codegen::Module { scopes, patches }
+    codegen::Module {
+        scopes,
+        patches,
+        composites: Vec::new(),
+    }
 }
 
 fn select(arch: Option<config::Arch>) -> codegen::Select {
@@ -207,6 +211,12 @@ fn patch(patch: &patch::Patch) -> codegen::Patch {
             })
             .collect(),
     }
+}
+
+#[expect(dead_code, reason = "skeleton")]
+#[expect(unused_variables, reason = "skeleton")]
+fn composite(composite: &patch::Composite) -> codegen::Composite {
+    todo!()
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {

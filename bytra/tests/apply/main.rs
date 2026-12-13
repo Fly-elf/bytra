@@ -5,6 +5,7 @@ mod support;
 
 mod address;
 mod areas;
+mod composites;
 mod expect;
 mod failures;
 mod harness;

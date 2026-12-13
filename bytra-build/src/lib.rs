@@ -635,7 +635,8 @@ mod codegen {
 
     pub(crate) use generate::generate;
     pub(crate) use model::{
-        Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+        Area, Composite, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype,
+        Variant,
     };
 }
 
@@ -644,13 +645,14 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned,
-        Value, VariantDef,
+        Arch, CompositeDef, Config, Content, Locator, Matches, PatchDef, Place, Settings,
+        Signature, Spanned, Value, VariantDef,
     };
     pub(crate) use parse::parse;
 }
 
 mod patch {
+    mod composite;
     mod content;
     mod failures;
     mod files;
@@ -659,7 +661,7 @@ mod patch {
     mod set;
     mod signature;
 
-    pub(crate) use model::{Locator, Patch, Scope, Variant};
+    pub(crate) use model::{Composite, Locator, Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
 }
 

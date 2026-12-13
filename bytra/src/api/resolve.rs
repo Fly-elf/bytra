@@ -40,6 +40,25 @@ struct Pending {
     bytes: &'static [u8],
 }
 
+struct Expanded<'p> {
+    leaves: Vec<Leaf<'p>>,
+    #[expect(dead_code, reason = "skeleton")]
+    groups: Vec<Group<'p>>,
+}
+
+struct Leaf<'p> {
+    patch: &'p Patch,
+    variants: &'static [Variant],
+    #[expect(dead_code, reason = "skeleton")]
+    direct: bool,
+}
+
+#[expect(dead_code, reason = "skeleton")]
+struct Group<'p> {
+    patch: &'p Patch,
+    leaves: Vec<usize>,
+}
+
 #[derive(Default)]
 struct Outcome {
     errors: Vec<PatchError>,
@@ -54,13 +73,15 @@ pub(super) fn resolve(
     skip_unmatched: bool,
     mut scan: impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Result<Resolved, Vec<PatchError>> {
-    let scanned = scan_scopes(patches, slices, &mut scan);
+    let expanded = expand(patches);
+    let scanned = scan_scopes(&expanded.leaves, slices, &mut scan);
     let mut outcome = Outcome::default();
 
-    for patch in patches {
+    for leaf in &expanded.leaves {
+        let patch = leaf.patch;
         let mut applicable = false;
         for (index, slice) in slices.iter().enumerate() {
-            if let Some(variant) = serving(patch.variants, slice.arch) {
+            if let Some(variant) = serving(leaf.variants, slice.arch) {
                 applicable = true;
                 let scan = match variant.locator {
                     Locator::Signature { scope, .. } => Some(lookup(&scanned, scope, index)),
@@ -87,6 +108,11 @@ pub(super) fn resolve(
         }
     }
     finish(outcome)
+}
+
+#[expect(unused_variables, reason = "skeleton")]
+fn expand<'p>(patches: &[&'p Patch]) -> Expanded<'p> {
+    todo!()
 }
 
 fn resolve_variant(
@@ -311,19 +337,18 @@ fn selects(select: Select, arch: Arch) -> bool {
 
 // One `scan` call per distinct scope, in order of first use; a scope no serving variant uses is not scanned.
 fn scan_scopes(
-    patches: &[&Patch],
+    leaves: &[Leaf<'_>],
     slices: &[Slice],
     scan: &mut impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Vec<Scanned> {
     let mut scanned: Vec<Scanned> = Vec::new();
-    let scopes =
-        patches
-            .iter()
-            .flat_map(|patch| patch.variants)
-            .filter_map(|variant| match variant.locator {
-                Locator::Signature { scope, .. } => Some(scope),
-                Locator::Address(_) => None,
-            });
+    let scopes = leaves
+        .iter()
+        .flat_map(|leaf| leaf.variants)
+        .filter_map(|variant| match variant.locator {
+            Locator::Signature { scope, .. } => Some(scope),
+            Locator::Address(_) => None,
+        });
     for scope in scopes {
         if scanned.iter().any(|done| ptr::eq(done.scope, scope)) {
             continue;
@@ -332,8 +357,8 @@ fn scan_scopes(
             .iter()
             .enumerate()
             .filter(|(_, slice)| {
-                patches.iter().any(|patch| {
-                    serving(patch.variants, slice.arch).is_some_and(|variant| {
+                leaves.iter().any(|leaf| {
+                    serving(leaf.variants, slice.arch).is_some_and(|variant| {
                         matches!(variant.locator,
                             Locator::Signature { scope: used, .. } if ptr::eq(used, scope))
                     })
