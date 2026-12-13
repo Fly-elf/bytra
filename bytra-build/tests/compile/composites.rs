@@ -1,5 +1,5 @@
-//! Composite patches in the configuration: what `compile` accepts and how it reports the rest.
-//! The generated code of composites is not read here.
+//! Composite patches in the configuration: what `compile` accepts, the code it generates for them
+//! and how it reports the rest.
 
 use crate::harness::*;
 
@@ -257,6 +257,220 @@ fn a_composite_naming_itself_is_reported_as_a_cycle() {
     assert!(lines[0].starts_with("patches.toml:10:"), "{}", lines[0]);
     assert!(
         lines[0].ends_with("composites form a cycle: a_self → a_self"),
+        "{}",
+        lines[0]
+    );
+}
+
+/// The squeezed generated source of `config`, which must compile.
+fn generated_squeezed(config: &str) -> String {
+    let krate = Crate::with_config(config);
+    krate.compile(CONFIG).unwrap_ok();
+    squeeze(&krate.generated())
+}
+
+fn group_item(constant: &str, name: &str, leaves: &str) -> String {
+    format!(
+        "#[allow(dead_code)]pubconst{constant}:&::bytra::Patch=&::bytra::__private::group(\"{name}\",const{{&[{leaves}]}});"
+    )
+}
+
+#[test]
+fn a_composite_generates_a_group_of_its_leaf_constants() {
+    let src = generated_squeezed(&with_leaves("[both]\npatches = [\"a\", \"b\"]\n"));
+
+    assert!(src.contains(&group_item("BOTH", "both", "A,B")), "{src}");
+}
+
+#[test]
+fn a_composite_description_becomes_its_doc_comment() {
+    let src = generated_squeezed(&with_leaves(
+        "[both]\ndescription = \"Both of them.\"\npatches = [\"a\", \"b\"]\n",
+    ));
+
+    let item = format!("///Bothofthem.{}", group_item("BOTH", "both", "A,B"));
+    assert!(src.contains(&item), "{src}");
+}
+
+#[test]
+fn a_composite_without_a_description_has_no_doc_comment() {
+    let src = generated_squeezed(&with_leaves("[both]\npatches = [\"a\", \"b\"]\n"));
+
+    assert!(!src.contains("///"), "{src}");
+    assert!(src.contains(&group_item("BOTH", "both", "A,B")), "{src}");
+}
+
+#[test]
+fn nested_composites_list_their_leaves_flattened_in_first_reached_order() {
+    let src = generated_squeezed(&with_leaves(
+        "[inner]\npatches = [\"b\", \"a\"]\n\n[outer]\npatches = [\"a\", \"inner\"]\n",
+    ));
+
+    assert!(src.contains(&group_item("INNER", "inner", "B,A")), "{src}");
+    assert!(src.contains(&group_item("OUTER", "outer", "A,B")), "{src}");
+}
+
+#[test]
+fn a_leaf_reached_twice_through_composites_is_listed_once() {
+    let src = generated_squeezed(&with_leaves(
+        "[left]\npatches = [\"a\"]\n\n[right]\npatches = [\"b\", \"a\"]\n\n[top]\npatches = [\"left\", \"right\", \"b\"]\n",
+    ));
+
+    assert!(src.contains(&group_item("TOP", "top", "A,B")), "{src}");
+}
+
+#[test]
+fn a_composite_listed_before_its_children_still_names_their_constants() {
+    let config = format!("[all]\npatches = [\"b\", \"a\"]\n\n{LEAVES}");
+
+    let src = generated_squeezed(&config);
+
+    assert!(src.contains(&group_item("ALL", "all", "B,A")), "{src}");
+}
+
+#[test]
+fn every_group_follows_every_leaf_constant() {
+    let config = format!(
+        "[first]\npatches = [\"a\"]\n\n{LEAVES}\n[second]\npatches = [\"first\", \"b\"]\n\n[c]\nsignature = \"92 92\"\ndata = \"92\"\n"
+    );
+
+    let src = generated_squeezed(&config);
+
+    let position = |constant: &str| {
+        src.find(&format!("pubconst{constant}:"))
+            .unwrap_or_else(|| panic!("{constant} missing in {src}"))
+    };
+    let last_leaf = ["A", "B", "C"].map(position).into_iter().max().unwrap();
+    assert!(position("FIRST") > last_leaf, "{src}");
+    assert!(position("SECOND") > position("FIRST"), "{src}");
+}
+
+#[test]
+fn composite_names_are_written_as_given_and_constants_as_identifiers() {
+    let config = format!("{LEAVES}\n[fix-all]\npatches = [\"a\", \"b\"]\n");
+
+    let src = generated_squeezed(&config);
+
+    assert!(
+        src.contains(&group_item("FIX_ALL", "fix-all", "A,B")),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_leaf_name_with_a_dash_is_listed_by_its_constant() {
+    let config = "[x-y]\nsignature = \"90 90\"\ndata = \"90\"\n\n[c]\npatches = [\"x-y\"]\n";
+
+    let src = generated_squeezed(config);
+
+    assert!(src.contains(&group_item("C", "c", "X_Y")), "{src}");
+}
+
+#[test]
+fn a_chain_of_composites_ending_at_an_unknown_name_is_reported_at_the_last_entry() {
+    let lines = failure_lines("[a]\npatches = [\"b\"]\n\n[b]\npatches = [\"c\"]\n");
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with("unknown patch `c`"), "{}", lines[0]);
+    assert!(lines[0].starts_with("patches.toml:5:"), "{}", lines[0]);
+}
+
+#[test]
+fn composites_add_no_scope_or_rules_file() {
+    let krate = Crate::with_config(&with_leaves("[both]\npatches = [\"a\", \"b\"]\n"));
+    let leaves_only = Crate::with_config(LEAVES);
+
+    krate.compile(CONFIG).unwrap_ok();
+    leaves_only.compile(CONFIG).unwrap_ok();
+
+    assert_eq!(
+        Crate::entries(&krate.bytra_dir()),
+        Crate::entries(&leaves_only.bytra_dir())
+    );
+}
+
+const DASHED_LEAF: &str = "[a-b]\nsignature = \"90 90\"\ndata = \"90\"\n\n";
+
+#[test]
+fn a_composite_constant_colliding_with_a_leaf_is_reported_at_the_composite_name() {
+    let config = format!("{DASHED_LEAF}[a_b]\npatches = [\"a-b\"]\n");
+
+    let lines = failure_lines(&config);
+
+    assert_eq!(
+        lines,
+        ["patches.toml:5:2: patch names `a_b` and `a-b` give the same constant"]
+    );
+}
+
+#[test]
+fn a_composite_is_the_later_name_even_when_it_is_written_first() {
+    let config = format!("[a_b]\npatches = [\"a-b\"]\n\n{DASHED_LEAF}");
+
+    let lines = failure_lines(&config);
+
+    assert_eq!(
+        lines,
+        ["patches.toml:1:2: patch names `a_b` and `a-b` give the same constant"]
+    );
+}
+
+#[test]
+fn two_composites_with_the_same_constant_are_reported_at_the_later_one() {
+    let config = format!("{LEAVES}\n[c-d]\npatches = [\"a\"]\n\n[c_d]\npatches = [\"b\"]\n");
+
+    let lines = failure_lines(&config);
+
+    assert_eq!(
+        lines,
+        ["patches.toml:12:2: patch names `c_d` and `c-d` give the same constant"]
+    );
+}
+
+#[test]
+fn an_invalid_composite_name_is_reported_at_the_composite_name() {
+    let config = with_leaves("[1st]\npatches = [\"a\"]\n");
+
+    let lines = failure_lines(&config);
+
+    assert_eq!(
+        lines,
+        [
+            "patches.toml:9:2: patch name `1st` must start with a letter or `_` and use only `A-Z a-z 0-9 _ -`"
+        ]
+    );
+}
+
+#[test]
+fn every_name_error_of_leaves_and_composites_is_reported_in_source_order() {
+    let config = "[1a]\nsignature = \"90\"\ndata = \"90\"\n\n[2b]\npatches = [\"1a\"]\n\n[x-y]\nsignature = \"90\"\ndata = \"90\"\n\n[x_y]\npatches = [\"x-y\"]\n";
+
+    let lines = failure_lines(config);
+
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].starts_with("patches.toml:1:2: "), "{}", lines[0]);
+    assert!(lines[1].starts_with("patches.toml:5:2: "), "{}", lines[1]);
+    assert!(lines[2].starts_with("patches.toml:12:2: "), "{}", lines[2]);
+}
+
+#[test]
+fn a_composite_name_error_writes_nothing() {
+    let krate = Crate::with_config(&with_leaves("[1st]\npatches = [\"a\"]\n"));
+
+    krate.compile(CONFIG).unwrap_err();
+
+    assert!(!krate.bytra_dir().exists());
+}
+
+#[test]
+fn name_errors_wait_until_the_composites_flatten() {
+    let config = with_leaves("[1st]\npatches = [\"missing\"]\n");
+
+    let lines = failure_lines(&config);
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].ends_with("unknown patch `missing`"),
         "{}",
         lines[0]
     );
