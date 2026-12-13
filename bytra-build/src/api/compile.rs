@@ -54,9 +54,10 @@ use crate::patch::{self, PatchSet};
 ///   `file.toml::patch` names no patch; see [Errors](crate#errors);
 /// - a file a patch names cannot be read, is empty (`data`), or is not UTF-8 (`.yar`, `.s`);
 /// - a signature is not a valid YARA pattern, or a rule breaks the [limits on rules](crate#rules):
-///   a syntax error, `import` or `include`, not exactly one pattern, `global` or `private`, a
-///   reference to another rule, or a missing or ambiguous rule; errors inside a `.yar` file or a
-///   `{ rule }` string are reported at their line and column there, see [Errors](crate#errors);
+///   a syntax error, `import` or `include`, no pattern that is not `private`, a `global` or
+///   `private` rule, a reference to another rule, or a missing or ambiguous rule; errors inside a
+///   `.yar` file or a `{ rule }` string are reported at their line and column there, see
+///   [Errors](crate#errors);
 /// - an `asm` patch cannot be assembled: `llc` is missing (run `rustup component add
 ///   llvm-tools`), the code has an assembly error, assembles to no bytes, calls or branches outside
 ///   itself, or leaves its section; assembly errors are reported at their line and column in the
