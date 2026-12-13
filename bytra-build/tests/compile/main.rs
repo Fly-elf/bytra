@@ -8,5 +8,6 @@ mod errors;
 mod files;
 mod generated;
 mod harness;
+mod includes;
 mod rerun;
 mod variants;

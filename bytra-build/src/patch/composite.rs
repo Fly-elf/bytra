@@ -4,7 +4,7 @@ use super::Composite;
 use super::Patch;
 use super::failures::{Failures, at};
 use super::place::Places;
-use crate::config::CompositeDef;
+use crate::config::{CompositeDef, Reference};
 use crate::error::CompositeError;
 
 #[derive(Clone, Copy)]
@@ -84,10 +84,13 @@ impl Walk<'_> {
         };
         for child in &self.defs[index].children {
             let location = self.places.value(&child.span);
-            match self.names.get(child.value.as_str()).copied() {
+            let Reference::Local(name) = &child.value else {
+                todo!()
+            };
+            match self.names.get(name.as_str()).copied() {
                 None => failures.push(at(
                     location,
-                    CompositeError::UnknownPatch(child.value.clone()).to_string(),
+                    CompositeError::UnknownPatch(name.clone()).to_string(),
                 )),
                 Some(Target::Leaf(leaf)) => add(leaf),
                 Some(Target::Composite(inner)) if self.states[inner] == State::Open => {

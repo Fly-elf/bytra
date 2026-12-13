@@ -2,7 +2,7 @@ use toml::de::{DeTable, DeValue};
 
 use super::{error_at, in_file_order, string, wrong_type};
 use crate::{
-    config::{CompositeDef, Spanned as Located},
+    config::{CompositeDef, Reference, Spanned as Located},
     error::{ConfigError, ConfigErrorKind},
 };
 
@@ -43,7 +43,7 @@ fn children_of(
     value: &DeValue<'_>,
     span: std::ops::Range<usize>,
     errors: &mut Vec<ConfigError>,
-) -> Vec<Located<String>> {
+) -> Vec<Located<Reference>> {
     const EXPECTED: &str = "an array of patch names";
     let DeValue::Array(entries) = value else {
         errors.push(wrong_type(span, "patches", EXPECTED));
@@ -53,7 +53,7 @@ fn children_of(
         errors.push(error_at(span, ConfigErrorKind::Empty("patches")));
         return Vec::new();
     }
-    let mut children: Vec<Located<String>> = Vec::with_capacity(entries.len());
+    let mut children: Vec<Located<Reference>> = Vec::with_capacity(entries.len());
     for entry in entries {
         let span = entry.span();
         let Some(text) = entry.get_ref().as_str() else {
@@ -62,11 +62,14 @@ fn children_of(
         };
         if text.contains("::") {
             errors.push(error_at(span, ConfigErrorKind::ChildPathUnsupported));
-        } else if children.iter().any(|child| child.value == text) {
+            continue;
+        }
+        let reference = Reference::Local(text.to_owned());
+        if children.iter().any(|child| child.value == reference) {
             errors.push(error_at(span, ConfigErrorKind::ChildTwice(text.to_owned())));
         } else {
             children.push(Located {
-                value: text.to_owned(),
+                value: reference,
                 span,
             });
         }

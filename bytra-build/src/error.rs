@@ -115,6 +115,12 @@ pub(crate) enum ConfigErrorKind {
     ChildTwice(String),
     #[error("patches from other files (`file.toml::patch`) are not supported yet")]
     ChildPathUnsupported,
+    #[expect(dead_code, reason = "skeleton")]
+    #[error("a rename takes `file.toml::patch`, got `{0}`")]
+    RenameTarget(String),
+    #[expect(dead_code, reason = "skeleton")]
+    #[error("`{0}` needs both a file and a patch name: `file.toml::patch`")]
+    BadReference(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -193,6 +199,58 @@ pub(crate) enum CompositeError {
     UnknownPatch(String),
     #[error("composites form a cycle: {}", .0.join(" → "))]
     Cycle(Vec<String>),
+}
+
+#[expect(dead_code, reason = "skeleton")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum LinkError {
+    #[error("cannot read `{}`: {reason}", .path.display())]
+    Unreadable { path: PathBuf, reason: String },
+    #[error("`{}` holds no `.toml` file", .0.display())]
+    EmptyDir(PathBuf),
+    #[error("includes form a cycle: {}", paths(.0))]
+    Cycle(Vec<PathBuf>),
+    #[error(
+        "patch `{name}` is in `{}` and `{}`; import one under another name: \
+         {{ new_name = \"{}::{name}\" }}",
+        .first.display(),
+        .second.display(),
+        .rename.display()
+    )]
+    Clash {
+        name: String,
+        first: PathBuf,
+        second: PathBuf,
+        rename: PathBuf,
+    },
+    #[error("patch `{name}` of `{}` is renamed twice: `{first}` and `{second}`", .file.display())]
+    RenamedTwice {
+        file: PathBuf,
+        name: String,
+        first: String,
+        second: String,
+    },
+    #[error("no patch `{name}` in `{}`", .file.display())]
+    UnknownIn { file: PathBuf, name: String },
+    #[error(
+        "`{}` inherits `{setting}` from `{}` and from `{}`, with different directories; set \
+         `{setting}` in it",
+        .file.display(),
+        .first.display(),
+        .second.display()
+    )]
+    BaseConflict {
+        file: PathBuf,
+        setting: &'static str,
+        first: PathBuf,
+        second: PathBuf,
+    },
+}
+
+#[expect(dead_code, reason = "skeleton")]
+#[expect(unused_variables, reason = "skeleton")]
+fn paths(list: &[PathBuf]) -> String {
+    todo!()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

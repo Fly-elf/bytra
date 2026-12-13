@@ -211,6 +211,7 @@ fn patch(patch: &patch::Patch) -> codegen::Patch {
                 expect: variant.expect.clone(),
             })
             .collect(),
+        public: patch.public,
     }
 }
 

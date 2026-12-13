@@ -189,6 +189,7 @@ impl<'a> Build<'a> {
             name: def.name.value,
             description: def.description,
             variants,
+            public: true,
         });
     }
 

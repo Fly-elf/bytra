@@ -10,6 +10,7 @@ use crate::error::{ConfigError, ConfigErrorKind};
 
 mod composite;
 mod fields;
+mod include;
 mod patch;
 mod scalar;
 mod value;
@@ -78,6 +79,7 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
             settings,
             patches,
             composites,
+            includes: Vec::new(),
         })
     } else {
         Err(errors)

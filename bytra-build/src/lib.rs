@@ -771,8 +771,8 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, CompositeDef, Config, Content, Locator, Matches, PatchDef, Place, Settings,
-        Signature, Spanned, Value, VariantDef,
+        Arch, CompositeDef, Config, Content, Include, Locator, Matches, PatchDef, Place,
+        Qualified, Reference, Settings, Signature, Spanned, Value, VariantDef,
     };
     pub(crate) use parse::parse;
 }
@@ -783,9 +783,11 @@ mod patch {
     mod failures;
     mod files;
     mod model;
+    mod names;
     mod place;
     mod set;
     mod signature;
+    mod tree;
 
     pub(crate) use model::{Composite, Locator, Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
