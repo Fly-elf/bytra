@@ -133,6 +133,8 @@ pub enum PatchErrorKind {
     /// No slice of the target is one the patch selects; its [`arch`](PatchError::arch) is `None`.
     ///
     /// Also the result when the target has no supported slice at all, such as a 32-bit binary.
+    /// For a composite it means none of its children applies, and [`patch`](PatchError::patch)
+    /// names the composite.
     #[error("no slice of the target matches the patch's arch")]
     NotApplicable,
     /// None of the segments or sections the patch is restricted to has file bytes in the slice.

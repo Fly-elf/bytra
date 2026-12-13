@@ -8,11 +8,13 @@ use toml::{
 use super::{Config, Settings, Spanned as Located};
 use crate::error::{ConfigError, ConfigErrorKind};
 
+mod composite;
 mod fields;
 mod patch;
 mod scalar;
 mod value;
 
+use composite::composite_def;
 use patch::patch_def;
 use value::parse_setting_path;
 
@@ -32,6 +34,7 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
 
     let mut errors = Vec::new();
     let mut patches = Vec::new();
+    let mut composites = Vec::new();
     let mut settings = Settings::default();
     for (key, value) in in_file_order(root.get_ref()) {
         let name = key.get_ref().as_ref();
@@ -44,7 +47,11 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
                     value: name.to_owned(),
                     span: key.span(),
                 };
-                if let Some(patch) = patch_def(name, table, &mut errors) {
+                if table.contains_key("patches") {
+                    if let Some(composite) = composite_def(name, table, &mut errors) {
+                        composites.push(composite);
+                    }
+                } else if let Some(patch) = patch_def(name, table, &mut errors) {
                     patches.push(patch);
                 }
             }
@@ -67,7 +74,11 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
     }
 
     if errors.is_empty() {
-        Ok(Config { settings, patches })
+        Ok(Config {
+            settings,
+            patches,
+            composites,
+        })
     } else {
         Err(errors)
     }

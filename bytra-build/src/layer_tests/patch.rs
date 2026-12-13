@@ -3958,3 +3958,778 @@ asm = \"ret\"
         },
     );
 }
+
+fn leaf(name: &str) -> String {
+    format!("[{name}]\nsignature = \"01\"\ndata = \"02\"\n")
+}
+
+fn composite(name: &str, children: &[&str]) -> String {
+    let list: Vec<_> = children.iter().map(|c| format!("\"{c}\"")).collect();
+    format!("[{name}]\npatches = [{}]\n", list.join(", "))
+}
+
+fn file(blocks: &[String]) -> String {
+    blocks.join("\n")
+}
+
+fn leaves_of<'a>(set: &'a PatchSet, name: &str) -> Vec<&'a str> {
+    let composite = set
+        .composites()
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no composite {name}"));
+    composite
+        .leaves
+        .iter()
+        .map(|&index| set.patches()[index].name.as_str())
+        .collect()
+}
+
+fn composite_names(set: &PatchSet) -> Vec<&str> {
+    set.composites().iter().map(|c| c.name.as_str()).collect()
+}
+
+fn patch_names(set: &PatchSet) -> Vec<&str> {
+    set.patches().iter().map(|p| p.name.as_str()).collect()
+}
+
+/// The line of `[section]` and the column of `"child"` on the first `patches` line after it.
+fn entry_position(src: &str, section: &str, child: &str) -> (usize, usize) {
+    let header = format!("[{section}]");
+    let lines: Vec<_> = src.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == header)
+        .unwrap_or_else(|| panic!("no {header} in {src:?}"));
+    let (offset, line) = lines[start..]
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.starts_with("patches"))
+        .unwrap_or_else(|| panic!("no patches after {header}"));
+    (start + offset + 1, column_of(line, &format!("\"{child}\"")))
+}
+
+fn assert_at_entry(diagnostic: &Diagnostic, root: &Path, src: &str, section: &str, child: &str) {
+    let (line, column) = entry_position(src, section, child);
+    assert_located(diagnostic, root, line, &[column, column + 1]);
+}
+
+/// The names of a cycle message `composites form a cycle: a → b → a`.
+fn cycle_path(diagnostic: &Diagnostic) -> Vec<String> {
+    let rest = diagnostic
+        .message
+        .strip_prefix("composites form a cycle: ")
+        .unwrap_or_else(|| panic!("not a cycle message: {diagnostic:?}"));
+    rest.split(" → ").map(str::to_owned).collect()
+}
+
+fn cycles(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|d| d.message.starts_with("composites form a cycle"))
+        .collect()
+}
+
+/// A cycle diagnostic closes the loop: its path starts and ends at the same name and sits at the
+/// entry of the last-but-one composite that names the first one.
+fn assert_cycle_closed_at_its_entry(diagnostic: &Diagnostic, root: &Path, src: &str) {
+    let path = cycle_path(diagnostic);
+    assert!(path.len() >= 2, "{path:?}");
+    assert_eq!(path.first(), path.last(), "{path:?}");
+    assert_at_entry(
+        diagnostic,
+        root,
+        src,
+        &path[path.len() - 2],
+        &path[path.len() - 1],
+    );
+}
+
+fn rotations_of(cycle: &[&str]) -> Vec<Vec<String>> {
+    (0..cycle.len())
+        .map(|start| {
+            let mut path: Vec<String> = (0..cycle.len())
+                .map(|i| cycle[(start + i) % cycle.len()].to_owned())
+                .collect();
+            path.push(path[0].clone());
+            path
+        })
+        .collect()
+}
+
+#[test]
+fn load_gives_a_document_without_composites_none() {
+    let (_fx, set) = load_ok(&leaf("p"));
+
+    assert!(set.composites().is_empty());
+}
+
+#[test]
+fn load_flattens_a_composite_into_the_indices_of_its_leaves() {
+    let src = file(&[
+        leaf("client_limit"),
+        leaf("retry_limit"),
+        composite("both", &["client_limit", "retry_limit"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(set.composites().len(), 1);
+    assert_eq!(set.composites()[0].name, "both");
+    assert_eq!(set.composites()[0].leaves, [0, 1]);
+}
+
+#[test]
+fn load_expands_a_nested_composite_in_place() {
+    let src = file(&[
+        leaf("client_limit"),
+        leaf("retry_limit"),
+        leaf("upstream_timeout"),
+        composite("hotfix_2_3_1", &["client_limit", "retry_limit"]),
+        composite("hotfix_2_3_2", &["hotfix_2_3_1", "upstream_timeout"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(
+        leaves_of(&set, "hotfix_2_3_1"),
+        ["client_limit", "retry_limit"]
+    );
+    assert_eq!(
+        leaves_of(&set, "hotfix_2_3_2"),
+        ["client_limit", "retry_limit", "upstream_timeout"]
+    );
+}
+
+#[test]
+fn load_expands_a_nested_composite_between_its_siblings() {
+    let src = file(&[
+        leaf("a"),
+        leaf("b"),
+        leaf("c"),
+        leaf("d"),
+        composite("inner", &["b", "c"]),
+        composite("outer", &["a", "inner", "d"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "outer"), ["a", "b", "c", "d"]);
+}
+
+#[test]
+fn load_resolves_a_composite_listed_before_the_composite_it_names() {
+    let src = file(&[
+        composite("outer", &["inner", "c"]),
+        leaf("a"),
+        leaf("b"),
+        leaf("c"),
+        composite("inner", &["a", "b"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "outer"), ["a", "b", "c"]);
+    assert_eq!(leaves_of(&set, "inner"), ["a", "b"]);
+}
+
+#[test]
+fn load_resolves_a_composite_listed_before_the_leaves_it_names() {
+    let src = file(&[composite("c", &["z", "a"]), leaf("a"), leaf("z")]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "c"), ["z", "a"]);
+}
+
+#[test]
+fn load_orders_the_leaves_by_the_composite_list_not_by_the_file() {
+    let src = file(&[
+        leaf("first"),
+        leaf("second"),
+        leaf("third"),
+        composite("c", &["third", "first", "second"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "c"), ["third", "first", "second"]);
+    assert_eq!(set.composites()[0].leaves, [2, 0, 1]);
+}
+
+#[test]
+fn load_lists_a_leaf_reached_twice_once_at_its_first_place() {
+    let src = file(&[
+        leaf("a"),
+        leaf("b"),
+        leaf("c"),
+        composite("left", &["a", "b"]),
+        composite("right", &["b", "c"]),
+        composite("diamond", &["left", "right"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "diamond"), ["a", "b", "c"]);
+    assert_eq!(leaves_of(&set, "left"), ["a", "b"]);
+    assert_eq!(leaves_of(&set, "right"), ["b", "c"]);
+}
+
+#[test]
+fn load_lists_a_leaf_named_directly_and_through_a_composite_once() {
+    let src = file(&[
+        leaf("a"),
+        leaf("b"),
+        composite("inner", &["a", "b"]),
+        composite("outer", &["b", "inner"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "outer"), ["b", "a"]);
+}
+
+#[test]
+fn load_lists_a_leaf_of_a_composite_reached_through_two_paths_once() {
+    let src = file(&[
+        leaf("a"),
+        leaf("b"),
+        composite("shared", &["a"]),
+        composite("x", &["shared", "b"]),
+        composite("y", &["shared", "x"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "y"), ["a", "b"]);
+}
+
+#[test]
+fn load_flattens_a_deep_chain_of_composites() {
+    let src = file(&[
+        leaf("a"),
+        leaf("b"),
+        leaf("c"),
+        leaf("d"),
+        composite("l1", &["a"]),
+        composite("l2", &["l1", "b"]),
+        composite("l3", &["l2", "c"]),
+        composite("l4", &["l3", "d"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "l4"), ["a", "b", "c", "d"]);
+    assert_eq!(leaves_of(&set, "l2"), ["a", "b"]);
+}
+
+#[test]
+fn load_flattens_a_composite_that_names_only_composites() {
+    let src = file(&[
+        leaf("a"),
+        leaf("b"),
+        composite("x", &["a"]),
+        composite("y", &["b"]),
+        composite("all", &["x", "y"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "all"), ["a", "b"]);
+}
+
+#[test]
+fn load_flattens_a_composite_of_one_leaf() {
+    let (_fx, set) = load_ok(&file(&[leaf("a"), composite("c", &["a"])]));
+
+    assert_eq!(leaves_of(&set, "c"), ["a"]);
+}
+
+#[test]
+fn load_lists_every_composite_in_file_order_among_the_leaves() {
+    let src = file(&[
+        composite("zeta", &["a"]),
+        leaf("a"),
+        composite("alpha", &["b"]),
+        leaf("b"),
+        composite("mid", &["zeta", "alpha"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(composite_names(&set), ["zeta", "alpha", "mid"]);
+    assert_eq!(patch_names(&set), ["a", "b"]);
+}
+
+#[test]
+fn load_keeps_the_description_of_a_composite() {
+    let src = file(&[
+        leaf("a"),
+        "[with]\ndescription = \"Both fixes\"\npatches = [\"a\"]\n".to_owned(),
+        composite("without", &["a"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(
+        set.composites()[0].description.as_deref(),
+        Some("Both fixes")
+    );
+    assert_eq!(set.composites()[1].description, None);
+}
+
+#[test]
+fn load_locates_a_composite_at_its_name() {
+    let src = file(&[
+        leaf("a"),
+        composite("first", &["a"]),
+        "# comment\n[second]\npatches = [\"a\"]\n".to_owned(),
+    ]);
+    let (fx, set) = load_ok(&src);
+
+    let first_line = src.lines().position(|l| l == "[first]").unwrap() + 1;
+    let second_line = src.lines().position(|l| l == "[second]").unwrap() + 1;
+    assert_eq!(
+        Some(set.composites()[0].location.clone()),
+        location(&fx.root, first_line, 2)
+    );
+    assert_eq!(
+        Some(set.composites()[1].location.clone()),
+        location(&fx.root, second_line, 2)
+    );
+}
+
+#[test]
+fn load_indexes_a_leaf_with_variants_once() {
+    let src = "\
+[multi]
+signature = \"01\"
+data = \"02\"
+
+[multi.arm64]
+
+[multi.x86_64]
+
+[plain]
+signature = \"03\"
+data = \"04\"
+
+[c]
+patches = [\"plain\", \"multi\"]
+";
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(leaves_of(&set, "c"), ["plain", "multi"]);
+    assert_eq!(set.composites()[0].leaves, [1, 0]);
+}
+
+#[test]
+fn load_leaves_the_patches_and_scopes_as_without_composites() {
+    let leaves = file(&[leaf("a"), leaf("b"), leaf("c")]);
+    let with = file(&[
+        leaves.clone(),
+        composite("x", &["a", "b"]),
+        composite("y", &["x", "c"]),
+    ]);
+    let (_plain_fx, plain) = load_ok(&leaves);
+    let (_with_fx, composed) = load_ok(&with);
+
+    assert_eq!(patch_names(&composed), patch_names(&plain));
+    assert_eq!(composed.scopes().len(), plain.scopes().len());
+    for (a, b) in composed.patches().iter().zip(plain.patches()) {
+        assert_eq!(a.description, b.description);
+        assert_eq!(a.variants.len(), b.variants.len());
+        assert_eq!(a.variants[0].data, b.variants[0].data);
+        assert_eq!(a.variants[0].rule(), b.variants[0].rule());
+        assert_eq!(a.variants[0].scope(), b.variants[0].scope());
+    }
+    assert_eq!(composed.files().len(), plain.files().len());
+    assert_eq!(composed.warnings().len(), plain.warnings().len());
+}
+
+#[test]
+fn load_adds_no_scope_or_warning_for_a_composite() {
+    let leaves = file(&[leaf("a"), leaf("b")]);
+    let (_plain_fx, plain) = load_ok(&leaves);
+    let (_fx, set) = load_ok(&file(&[leaves, composite("c", &["a", "b"])]));
+
+    assert_eq!(set.scopes().len(), plain.scopes().len());
+    assert!(set.warnings().is_empty(), "{:?}", set.warnings());
+    for (scope, plain) in set.scopes().iter().zip(plain.scopes()) {
+        assert_eq!(scope.rules, plain.rules);
+    }
+}
+
+#[test]
+fn load_reports_an_unknown_name_at_its_entry() {
+    let src = file(&[leaf("a"), composite("c", &["a", "missing"])]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `missing`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "c", "missing");
+}
+
+#[test]
+fn load_reports_an_unknown_name_in_a_one_entry_composite() {
+    let src = composite("c", &["nope"]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `nope`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "c", "nope");
+}
+
+#[test]
+fn load_reports_every_unknown_name_of_a_composite() {
+    let src = file(&[leaf("a"), composite("c", &["x", "a", "y"])]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `x`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "c", "x");
+    assert_eq!(diagnostics[1].message, "unknown patch `y`");
+    assert_at_entry(&diagnostics[1], &fx.root, &src, "c", "y");
+}
+
+#[test]
+fn load_reports_the_unknown_names_of_several_composites() {
+    let src = file(&[
+        leaf("a"),
+        composite("first", &["a", "ghost"]),
+        composite("second", &["phantom"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `ghost`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "first", "ghost");
+    assert_eq!(diagnostics[1].message, "unknown patch `phantom`");
+    assert_at_entry(&diagnostics[1], &fx.root, &src, "second", "phantom");
+}
+
+#[test]
+fn load_reports_an_unknown_name_inside_a_nested_composite_at_its_own_entry() {
+    let src = file(&[
+        leaf("a"),
+        composite("inner", &["a", "ghost"]),
+        composite("outer", &["inner"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert!(!diagnostics.is_empty());
+    assert_eq!(diagnostics[0].message, "unknown patch `ghost`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "inner", "ghost");
+}
+
+#[test]
+fn load_matches_names_exactly() {
+    let src = file(&[leaf("Alpha"), composite("c", &["alpha"])]);
+    let (_fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `alpha`");
+}
+
+#[test]
+fn load_reports_a_two_composite_cycle_once_at_the_closing_entry() {
+    let src = file(&[composite("a", &["b"]), composite("b", &["a"])]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let path = cycle_path(&diagnostics[0]);
+    assert!(rotations_of(&["a", "b"]).contains(&path), "{path:?}");
+    assert_cycle_closed_at_its_entry(&diagnostics[0], &fx.root, &src);
+}
+
+#[test]
+fn load_reports_a_cycle_starting_at_the_first_composite_as_a_to_b_to_a() {
+    let src = file(&[composite("a", &["b"]), composite("b", &["a"])]);
+    let (fx, diagnostics) = load_err(&src);
+
+    let message = &diagnostics[0].message;
+    if message == "composites form a cycle: a → b → a" {
+        assert_at_entry(&diagnostics[0], &fx.root, &src, "b", "a");
+    } else {
+        assert_eq!(message, "composites form a cycle: b → a → b");
+        assert_at_entry(&diagnostics[0], &fx.root, &src, "a", "b");
+    }
+}
+
+#[test]
+fn load_reports_a_self_reference_as_a_to_a() {
+    let src = file(&[leaf("x"), composite("a", &["x", "a"])]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "composites form a cycle: a → a");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "a", "a");
+}
+
+#[test]
+fn load_reports_a_three_composite_cycle_once() {
+    let src = file(&[
+        composite("a", &["b"]),
+        composite("b", &["c"]),
+        composite("c", &["a"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let path = cycle_path(&diagnostics[0]);
+    assert!(rotations_of(&["a", "b", "c"]).contains(&path), "{path:?}");
+    assert_cycle_closed_at_its_entry(&diagnostics[0], &fx.root, &src);
+}
+
+#[test]
+fn load_reports_a_cycle_that_runs_through_leaf_entries_too() {
+    let src = file(&[
+        leaf("x"),
+        leaf("y"),
+        composite("a", &["x", "b", "y"]),
+        composite("b", &["y", "a"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        rotations_of(&["a", "b"]).contains(&cycle_path(&diagnostics[0])),
+        "{diagnostics:?}"
+    );
+    assert_cycle_closed_at_its_entry(&diagnostics[0], &fx.root, &src);
+}
+
+#[test]
+fn load_reports_a_composite_that_only_leads_into_a_cycle_without_a_second_cycle() {
+    let src = file(&[
+        composite("entry", &["a"]),
+        composite("a", &["b"]),
+        composite("b", &["a"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    let found = cycles(&diagnostics);
+    assert_eq!(found.len(), 1, "{diagnostics:?}");
+    let path = cycle_path(found[0]);
+    assert!(rotations_of(&["a", "b"]).contains(&path), "{path:?}");
+    assert!(!path.iter().any(|name| name == "entry"), "{path:?}");
+    assert_cycle_closed_at_its_entry(found[0], &fx.root, &src);
+}
+
+#[test]
+fn load_reports_each_of_two_separate_cycles_once() {
+    let src = file(&[
+        composite("a", &["b"]),
+        composite("b", &["a"]),
+        composite("x", &["y"]),
+        composite("y", &["x"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    let mut sets: Vec<Vec<String>> = diagnostics
+        .iter()
+        .map(|d| {
+            let mut path = cycle_path(d);
+            path.pop();
+            path.sort();
+            path
+        })
+        .collect();
+    sets.sort();
+    assert_eq!(sets, [["a", "b"], ["x", "y"]]);
+    for diagnostic in &diagnostics {
+        assert_cycle_closed_at_its_entry(diagnostic, &fx.root, &src);
+    }
+}
+
+#[test]
+fn load_reports_two_cycles_that_share_a_composite() {
+    let src = file(&[
+        composite("a", &["b", "c"]),
+        composite("b", &["a"]),
+        composite("c", &["a"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    for diagnostic in &diagnostics {
+        assert_cycle_closed_at_its_entry(diagnostic, &fx.root, &src);
+    }
+    let paths: Vec<_> = diagnostics.iter().map(cycle_path).collect();
+    assert_ne!(paths[0], paths[1]);
+}
+
+#[test]
+fn load_reports_an_unknown_name_and_a_cycle_of_the_same_file() {
+    let src = file(&[composite("a", &["a"]), composite("b", &["ghost"])]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    let cycle = diagnostics
+        .iter()
+        .find(|d| d.message == "composites form a cycle: a → a")
+        .unwrap_or_else(|| panic!("no cycle in {diagnostics:?}"));
+    assert_at_entry(cycle, &fx.root, &src, "a", "a");
+    let unknown = diagnostics
+        .iter()
+        .find(|d| d.message == "unknown patch `ghost`")
+        .unwrap_or_else(|| panic!("no unknown name in {diagnostics:?}"));
+    assert_at_entry(unknown, &fx.root, &src, "b", "ghost");
+}
+
+#[test]
+fn load_does_not_report_a_diamond_as_a_cycle() {
+    let src = file(&[
+        leaf("a"),
+        composite("l", &["a"]),
+        composite("r", &["a"]),
+        composite("top", &["l", "r"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "top"), ["a"]);
+}
+
+#[test]
+fn load_does_not_report_a_composite_named_by_two_others_as_a_cycle() {
+    let src = file(&[
+        leaf("a"),
+        composite("shared", &["a"]),
+        composite("x", &["shared"]),
+        composite("y", &["shared"]),
+        composite("z", &["x", "y"]),
+    ]);
+    let (_fx, set) = load_ok(&src);
+
+    assert_eq!(leaves_of(&set, "z"), ["a"]);
+}
+
+#[test]
+fn load_reports_a_config_error_of_a_composite_at_its_place() {
+    let src = file(&[leaf("a"), "[c]\npatches = []\n".to_owned()]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "`patches` must not be empty");
+    let line = src.lines().position(|l| l.starts_with("patches")).unwrap() + 1;
+    assert_located(&diagnostics[0], &fx.root, line, &[11]);
+}
+
+#[test]
+fn load_reports_a_repeated_entry_and_a_path_entry_at_the_entry() {
+    let src = "[c]\npatches = [\"a\", \"a\", \"f.toml::b\"]\n";
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "`patches` lists `a` twice");
+    assert_located(&diagnostics[0], &fx.root, 2, &[17, 18]);
+    assert_eq!(
+        diagnostics[1].message,
+        "patches from other files (`file.toml::patch`) are not supported yet"
+    );
+    assert_located(&diagnostics[1], &fx.root, 2, &[22, 23]);
+}
+
+#[test]
+fn load_reports_a_foreign_key_of_a_composite_at_the_key() {
+    let src = "[a]\nsignature = \"01\"\ndata = \"02\"\n\n[c]\npatches = [\"a\"]\nbogus = 1\n";
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].message,
+        "a composite holds only `description` and `patches`: remove `bogus`"
+    );
+    assert_at(&diagnostics[0], &fx.root, (7, 1));
+}
+
+#[test]
+fn load_reports_an_empty_string_entry_as_an_unknown_patch() {
+    let src = "[c]\npatches = [\"\"]\n";
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch ``");
+    assert_located(&diagnostics[0], &fx.root, 2, &[12, 13]);
+}
+
+#[test]
+fn load_reports_an_unknown_name_once_however_many_composites_reach_it() {
+    let src = file(&[
+        leaf("a"),
+        composite("inner", &["a", "ghost"]),
+        composite("x", &["inner"]),
+        composite("y", &["inner", "x"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `ghost`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "inner", "ghost");
+}
+
+#[test]
+fn load_reports_an_unknown_name_once_when_one_list_reaches_a_composite_twice_by_two_paths() {
+    let src = file(&[
+        composite("inner", &["ghost"]),
+        composite("l", &["inner"]),
+        composite("r", &["inner"]),
+        composite("top", &["l", "r"]),
+    ]);
+    let (_fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+}
+
+#[test]
+fn load_still_flattens_when_a_leaf_failed_to_build() {
+    let src = "\
+[good]
+signature = \"01\"
+data = \"02\"
+
+[bad]
+signature = \"4\"
+data = \"02\"
+
+[c]
+patches = [\"good\", \"ghost\"]
+";
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    let unknown = diagnostics
+        .iter()
+        .find(|d| d.message == "unknown patch `ghost`")
+        .unwrap_or_else(|| panic!("no unknown name in {diagnostics:?}"));
+    assert_located(unknown, &fx.root, 10, &[20, 21]);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.location.as_ref().is_some_and(|l| l.line == 6)),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn load_finds_a_leaf_that_failed_to_build_by_its_name() {
+    let src = "\
+[bad]
+signature = \"4\"
+data = \"02\"
+
+[c]
+patches = [\"bad\"]
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| !d.message.starts_with("unknown patch")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn load_still_reports_a_cycle_when_a_leaf_failed_to_build() {
+    let src = "\
+[bad]
+signature = \"4\"
+data = \"02\"
+
+[a]
+patches = [\"a\"]
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(cycles(&diagnostics).len(), 1, "{diagnostics:?}");
+}

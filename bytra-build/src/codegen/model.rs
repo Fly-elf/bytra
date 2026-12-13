@@ -1,6 +1,7 @@
 pub(crate) struct Module {
     pub(crate) scopes: Vec<Scope>,
     pub(crate) patches: Vec<Patch>,
+    pub(crate) composites: Vec<Composite>,
 }
 
 pub(crate) struct Scope {
@@ -40,6 +41,12 @@ pub(crate) struct Patch {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) variants: Vec<Variant>,
+}
+
+pub(crate) struct Composite {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) leaves: Vec<usize>,
 }
 
 pub(crate) struct Variant {

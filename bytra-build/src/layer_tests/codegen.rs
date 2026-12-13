@@ -2,7 +2,8 @@ use proc_macro2::{Literal, TokenStream, TokenTree};
 use quote::ToTokens;
 
 use crate::codegen::{
-    Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant, generate,
+    Area, Composite, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype,
+    Variant, generate,
 };
 use crate::error::{NameError, NameErrorKind};
 
@@ -76,6 +77,7 @@ fn address_module(variants: Vec<Variant>) -> Module {
     Module {
         scopes: vec![],
         patches: vec![patch("at_address", None, variants)],
+        composites: vec![],
     }
 }
 
@@ -103,6 +105,7 @@ fn named(names: &[&str]) -> Module {
     Module {
         scopes: vec![any_scope()],
         patches: names.iter().map(|name| simple(name)).collect(),
+        composites: vec![],
     }
 }
 
@@ -110,6 +113,7 @@ fn one(patch: Patch, scopes: Vec<Scope>) -> Module {
     Module {
         scopes,
         patches: vec![patch],
+        composites: vec![],
     }
 }
 
@@ -178,6 +182,7 @@ fn an_empty_module_is_only_the_version_check() {
     let src = source(&Module {
         scopes: vec![],
         patches: vec![],
+        composites: vec![],
     });
     assert!(src.contains(r#"check_version("0.1.0")"#), "{src}");
     assert!(!src.contains("static"), "{src}");
@@ -231,6 +236,7 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
                 }],
             },
         ],
+        composites: vec![],
     };
     insta::assert_snapshot!(source(&module));
 }
@@ -638,6 +644,7 @@ fn generated_code_uses_only_fully_qualified_paths() {
             Some("Paths."),
             vec![variant(0, &[1]), variant(1, &[2])],
         )],
+        composites: vec![],
     };
     let src = source(&module);
     assert!(
@@ -772,6 +779,7 @@ fn names_are_checked_before_any_code_is_built() {
     let module = Module {
         scopes: vec![],
         patches: vec![patch("1bad", None, vec![variant(5, &[0x90])])],
+        composites: vec![],
     };
     assert_eq!(name_errors(&module), vec![invalid(0, "1bad")]);
 }
@@ -1042,6 +1050,7 @@ fn an_address_patch_matches_its_snapshot() {
     let module = Module {
         scopes: vec![],
         patches: vec![patch("client_limit", Some("Raise the limit."), variants)],
+        composites: vec![],
     };
     insta::assert_snapshot!(source(&module));
 }
@@ -1059,4 +1068,459 @@ fn a_signature_variant_with_expect_matches_its_snapshot() {
         vec![any_scope()],
     ));
     insta::assert_snapshot!(src);
+}
+
+fn composite(name: &str, description: Option<&str>, leaves: &[usize]) -> Composite {
+    Composite {
+        name: name.to_owned(),
+        description: description.map(str::to_owned),
+        leaves: leaves.to_vec(),
+    }
+}
+
+fn grouped(leaves: &[&str], composites: Vec<Composite>) -> Module {
+    Module {
+        composites,
+        ..named(leaves)
+    }
+}
+
+fn limits_module() -> Module {
+    grouped(
+        &["client_limit", "retry_limit"],
+        vec![composite("hotfix", Some("Both limit fixes."), &[0, 1])],
+    )
+}
+
+fn composite_const(src: &str, ident: &str) -> String {
+    let file: syn::File = syn::parse_str(src).expect("valid Rust");
+    let item = file
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            syn::Item::Const(item) if item.ident == ident => Some(item),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no constant {ident}:\n{src}"));
+    squeezed(&item.expr.into_token_stream().to_string())
+}
+
+#[test]
+fn a_composite_becomes_a_group_constant_naming_its_leaves() {
+    let src = source(&limits_module());
+    assert!(
+        squeezed(&src).contains(concat!(
+            "pubconstHOTFIX:&::bytra::Patch=",
+            "&::bytra::__private::group(\"hotfix\",const{&[CLIENT_LIMIT,RETRY_LIMIT]});"
+        )),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_composite_matches_its_snapshot() {
+    let module = Module {
+        composites: vec![
+            composite("hotfix", Some("Both limit fixes."), &[0, 1]),
+            composite("retry_only", None, &[1]),
+        ],
+        ..grouped(&["client_limit", "retry_limit"], vec![])
+    };
+    insta::assert_snapshot!(source(&module));
+}
+
+#[test]
+fn a_composite_description_becomes_a_doc_comment_above_the_allow() {
+    let src = source(&limits_module());
+    let doc = src.find("/// Both limit fixes.").expect("doc comment");
+    let allow = src[doc..]
+        .find("#[allow(dead_code)]")
+        .expect("allow after the doc");
+    let constant = src.find("pub const HOTFIX:").expect("constant");
+    assert!(doc + allow < constant, "{src}");
+    assert!(!src[doc..doc + allow].contains("pub const"), "{src}");
+}
+
+#[test]
+fn a_composite_without_a_description_has_no_doc_comment() {
+    let src = source(&grouped(&["a"], vec![composite("g", None, &[0])]));
+    assert!(!src.contains("///"), "{src}");
+    assert!(!src.contains("doc"), "{src}");
+    assert!(src.contains("#[allow(dead_code)]\npub const G:"), "{src}");
+}
+
+#[test]
+fn a_composite_is_marked_allow_dead_code() {
+    let src = source(&grouped(&["a"], vec![composite("g", None, &[0])]));
+    let constant = src.find("pub const G:").expect("constant");
+    assert!(src[..constant].ends_with("#[allow(dead_code)]\n"), "{src}");
+}
+
+#[test]
+fn composites_come_after_every_leaf() {
+    let module = grouped(
+        &["one", "two", "three"],
+        vec![
+            composite("early", None, &[0]),
+            composite("all", None, &[0, 1, 2]),
+        ],
+    );
+    let src = source(&module);
+    let last_leaf = ["ONE", "TWO", "THREE"]
+        .iter()
+        .map(|ident| src.find(&format!("pub const {ident}:")).expect("leaf"))
+        .max()
+        .expect("leaves");
+    for ident in ["EARLY", "ALL"] {
+        let at = src.find(&format!("pub const {ident}:")).expect("composite");
+        assert!(at > last_leaf, "{ident}\n{src}");
+    }
+}
+
+#[test]
+fn composites_come_out_in_input_order() {
+    let module = grouped(
+        &["a"],
+        vec![
+            composite("zeta", None, &[0]),
+            composite("alpha", None, &[0]),
+            composite("my-group", None, &[0]),
+        ],
+    );
+    let src = source(&module);
+    let positions: Vec<usize> = ["ZETA", "ALPHA", "MY_GROUP"]
+        .iter()
+        .map(|ident| src.find(&format!("pub const {ident}:")).expect("composite"))
+        .collect();
+    assert!(positions.is_sorted(), "{src}");
+}
+
+#[test]
+fn the_composite_name_is_passed_as_written() {
+    let src = source(&grouped(&["a"], vec![composite("My-Fix", None, &[0])]));
+    assert!(squeezed(&src).contains("group(\"My-Fix\","), "{src}");
+    assert!(src.contains("pub const MY_FIX:"), "{src}");
+}
+
+#[test]
+fn composite_identifiers_follow_the_leaf_rules() {
+    let cases = [
+        ("hotfix", "HOTFIX"),
+        ("my-fix", "MY_FIX"),
+        ("camelCase", "CAMELCASE"),
+        ("_hidden", "_HIDDEN"),
+        ("g2", "G2"),
+    ];
+    for (name, ident) in cases {
+        let src = source(&grouped(&["a"], vec![composite(name, None, &[0])]));
+        assert!(
+            src.contains(&format!("pub const {ident}: &::bytra::Patch")),
+            "{name} -> {ident}\n{src}"
+        );
+    }
+}
+
+#[test]
+fn leaves_come_out_in_the_order_of_the_composite() {
+    let module = grouped(
+        &["first", "second", "third"],
+        vec![composite("rev", None, &[2, 0, 1])],
+    );
+    let expr = composite_const(&source(&module), "REV");
+    assert!(expr.ends_with("const{&[THIRD,FIRST,SECOND]})"), "{expr}");
+}
+
+#[test]
+fn a_composite_may_name_a_subset_of_the_leaves() {
+    let module = grouped(
+        &["first", "second", "third"],
+        vec![composite("pair", None, &[0, 2])],
+    );
+    let expr = composite_const(&source(&module), "PAIR");
+    assert!(expr.ends_with("const{&[FIRST,THIRD]})"), "{expr}");
+}
+
+#[test]
+fn a_composite_may_name_a_single_leaf() {
+    let expr = composite_const(
+        &source(&grouped(&["only"], vec![composite("solo", None, &[0])])),
+        "SOLO",
+    );
+    assert!(expr.ends_with("const{&[ONLY]})"), "{expr}");
+}
+
+#[test]
+fn leaf_indices_resolve_to_hyphen_free_identifiers() {
+    let module = grouped(
+        &["my-patch", "other-one"],
+        vec![composite("g", None, &[1, 0])],
+    );
+    let expr = composite_const(&source(&module), "G");
+    assert!(expr.ends_with("const{&[OTHER_ONE,MY_PATCH]})"), "{expr}");
+}
+
+#[test]
+fn composites_over_overlapping_leaves_each_list_their_own() {
+    let module = grouped(
+        &["a", "b", "c"],
+        vec![
+            composite("g1", None, &[0, 1]),
+            composite("g2", None, &[1, 2]),
+        ],
+    );
+    let src = source(&module);
+    assert!(
+        composite_const(&src, "G1").ends_with("const{&[A,B]})"),
+        "{src}"
+    );
+    assert!(
+        composite_const(&src, "G2").ends_with("const{&[B,C]})"),
+        "{src}"
+    );
+}
+
+#[test]
+fn the_leaf_list_sits_in_a_const_block_of_plain_identifiers() {
+    let src = source(&limits_module());
+    let file: syn::File = syn::parse_str(&src).expect("valid Rust");
+    let item = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Const(item) if item.ident == "HOTFIX" => Some(item),
+            _ => None,
+        })
+        .expect("HOTFIX");
+    let syn::Expr::Reference(reference) = &*item.expr else {
+        panic!("not a reference:\n{src}");
+    };
+    let syn::Expr::Call(call) = &*reference.expr else {
+        panic!("not a call:\n{src}");
+    };
+    assert_eq!(call.args.len(), 2, "{src}");
+    let syn::Expr::Const(block) = &call.args[1] else {
+        panic!("second argument is not a const block:\n{src}");
+    };
+    let stmt = block.block.stmts.first().expect("one expression");
+    let syn::Stmt::Expr(syn::Expr::Reference(slice), None) = stmt else {
+        panic!("not a reference to an array:\n{src}");
+    };
+    let syn::Expr::Array(array) = &*slice.expr else {
+        panic!("not an array:\n{src}");
+    };
+    let names: Vec<String> = array
+        .elems
+        .iter()
+        .map(|elem| match elem {
+            syn::Expr::Path(path) if path.path.segments.len() == 1 => {
+                path.path.segments[0].ident.to_string()
+            }
+            other => panic!("not a plain identifier: {}", other.to_token_stream()),
+        })
+        .collect();
+    assert_eq!(names, ["CLIENT_LIMIT", "RETRY_LIMIT"]);
+}
+
+#[test]
+fn a_composite_adds_a_group_call_and_no_leaf_call() {
+    let src = source(&limits_module());
+    assert_eq!(src.matches("__private::leaf(").count(), 2, "{src}");
+    assert_eq!(src.matches("__private::group(").count(), 1, "{src}");
+}
+
+#[test]
+fn a_module_without_composites_has_no_group() {
+    let src = source(&named(&["a", "b"]));
+    assert!(!src.contains("group"), "{src}");
+}
+
+#[test]
+fn composites_leave_the_leaf_output_unchanged() {
+    let without = source(&named(&["client_limit", "retry_limit"]));
+    let with = source(&grouped(
+        &["client_limit", "retry_limit"],
+        vec![composite("hotfix", None, &[0, 1])],
+    ));
+    assert!(with.starts_with(&without), "{with}");
+}
+
+#[test]
+fn a_composite_works_in_a_module_without_scopes() {
+    let module = Module {
+        scopes: vec![],
+        patches: vec![patch(
+            "at_address",
+            None,
+            vec![address_variant(Select::Any, 0x4000, &[0x90])],
+        )],
+        composites: vec![composite("g", None, &[0])],
+    };
+    let src = source(&module);
+    assert!(!src.contains("__scopes {"), "{src}");
+    assert!(
+        composite_const(&src, "G").ends_with("const{&[AT_ADDRESS]})"),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_composite_named_like_a_scope_static_does_not_clash() {
+    let src = source(&grouped(&["a"], vec![composite("scope_0", None, &[0])]));
+    assert!(src.contains("pub const SCOPE_0: &::bytra::Patch"), "{src}");
+    assert!(src.contains("&__scopes::SCOPE_0"), "{src}");
+}
+
+#[test]
+fn a_hostile_composite_description_still_gives_valid_source() {
+    let descriptions = [
+        "says \"hello\" and \\ goodbye",
+        "first line\nsecond line\n\nfourth line",
+        "closes a block */ and opens /* another",
+        "ends with a backslash \\",
+        "*/ fn injected() {} /*",
+        "\n*/ pub fn injected() {}\n/*",
+        "tab\tand unicode: caffè ☕",
+        "",
+    ];
+    for description in descriptions {
+        let module = grouped(&["a"], vec![composite("hostile", Some(description), &[0])]);
+        let src = source(&module);
+        let file: syn::File = syn::parse_str(&src).expect("valid Rust");
+        let fns = file
+            .items
+            .iter()
+            .filter(|item| matches!(item, syn::Item::Fn(_)))
+            .count();
+        assert_eq!(fns, 0, "{description:?}\n{src}");
+        assert_eq!(file.items.len(), 4, "{description:?}\n{src}");
+    }
+}
+
+#[test]
+fn composite_output_uses_only_fully_qualified_paths() {
+    let src = source(&limits_module());
+    assert!(
+        !src.lines()
+            .any(|line| line.trim_start().starts_with("use ")),
+        "{src}"
+    );
+    for (at, _) in src.match_indices("bytra::") {
+        assert!(
+            src[..at].ends_with("::"),
+            "unqualified path at {at}:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn a_composite_and_a_leaf_with_one_identifier_collide_at_the_composite() {
+    let module = grouped(&["hotfix"], vec![composite("HotFix", None, &[0])]);
+    assert_eq!(name_errors(&module), vec![collision(1, "HotFix", "hotfix")]);
+}
+
+#[test]
+fn a_composite_named_like_a_leaf_through_a_hyphen_collides() {
+    let module = grouped(&["a_b"], vec![composite("a-b", None, &[0])]);
+    assert_eq!(name_errors(&module), vec![collision(1, "a-b", "a_b")]);
+}
+
+#[test]
+fn a_composite_with_the_exact_name_of_a_leaf_collides() {
+    let module = grouped(&["x", "same"], vec![composite("same", None, &[0])]);
+    assert_eq!(name_errors(&module), vec![collision(2, "same", "same")]);
+}
+
+#[test]
+fn two_composites_with_one_identifier_collide_at_the_later() {
+    let module = grouped(
+        &["a"],
+        vec![composite("g-1", None, &[0]), composite("g_1", None, &[0])],
+    );
+    assert_eq!(name_errors(&module), vec![collision(2, "g_1", "g-1")]);
+}
+
+#[test]
+fn a_composite_name_error_index_counts_leaves_then_composites() {
+    let module = grouped(
+        &["a", "b", "c"],
+        vec![composite("fine", None, &[0]), composite("1bad", None, &[1])],
+    );
+    assert_eq!(name_errors(&module), vec![invalid(4, "1bad")]);
+}
+
+#[test]
+fn an_invalid_composite_name_is_rejected_whatever_the_leaves() {
+    let names = ["", "1abc", "-a", "a b", "a.b", "a::b", "é", "_"];
+    for name in names {
+        let module = grouped(&["a"], vec![composite(name, None, &[0])]);
+        assert_eq!(name_errors(&module), vec![invalid(1, name)], "{name:?}");
+    }
+}
+
+#[test]
+fn an_invalid_composite_name_never_collides() {
+    let module = grouped(
+        &["a b"],
+        vec![composite("a b", None, &[0]), composite("a b", None, &[0])],
+    );
+    assert_eq!(
+        name_errors(&module),
+        vec![invalid(0, "a b"), invalid(1, "a b"), invalid(2, "a b")]
+    );
+}
+
+#[test]
+fn name_errors_across_leaves_and_composites_are_collected_together() {
+    let module = grouped(
+        &["1bad", "a-b", "ok"],
+        vec![
+            composite("a_b", None, &[1]),
+            composite("has space", None, &[2]),
+            composite("OK", None, &[2]),
+        ],
+    );
+    assert_eq!(
+        name_errors(&module),
+        vec![
+            invalid(0, "1bad"),
+            collision(3, "a_b", "a-b"),
+            invalid(4, "has space"),
+            collision(5, "OK", "ok"),
+        ]
+    );
+}
+
+#[test]
+fn a_composite_collision_points_at_the_earliest_holder_of_the_identifier() {
+    let module = grouped(
+        &["a-b"],
+        vec![composite("a_b", None, &[0]), composite("A_B", None, &[0])],
+    );
+    assert_eq!(
+        name_errors(&module),
+        vec![collision(1, "a_b", "a-b"), collision(2, "A_B", "a-b")]
+    );
+}
+
+#[test]
+fn composite_names_are_checked_before_any_code_is_built() {
+    let module = Module {
+        scopes: vec![],
+        patches: vec![patch("a", None, vec![variant(5, &[0x90])])],
+        composites: vec![composite("1bad", None, &[0])],
+    };
+    assert_eq!(name_errors(&module), vec![invalid(1, "1bad")]);
+}
+
+#[test]
+fn composite_name_errors_leave_no_partial_source() {
+    let module = grouped(&["good"], vec![composite("1bad", None, &[0])]);
+    assert_eq!(generate(&module, VERSION), Err(vec![invalid(1, "1bad")]));
+}
+
+#[test]
+fn a_composite_collision_text_names_both_names() {
+    let module = grouped(&["a_b"], vec![composite("a-b", None, &[0])]);
+    let text = name_errors(&module)[0].to_string();
+    assert!(text.contains("a-b") && text.contains("a_b"), "{text}");
 }

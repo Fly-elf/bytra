@@ -18,6 +18,13 @@ impl Patch {
     }
 }
 
+pub(crate) struct Composite {
+    pub(crate) name: String,
+    pub(crate) location: Location,
+    pub(crate) description: Option<String>,
+    pub(crate) leaves: Vec<usize>,
+}
+
 pub(crate) struct Variant {
     pub(crate) arch: Option<Arch>,
     pub(crate) locator: Locator,

@@ -4,6 +4,7 @@ use std::ptr;
 
 use log::{debug, warn};
 
+use super::patch::Body;
 use super::private::{Area, Locator, Place, Scope, Select, Variant};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
@@ -40,6 +41,22 @@ struct Pending {
     bytes: &'static [u8],
 }
 
+struct Expanded<'p> {
+    leaves: Vec<Leaf<'p>>,
+    groups: Vec<Group<'p>>,
+}
+
+struct Leaf<'p> {
+    patch: &'p Patch,
+    variants: &'static [Variant],
+    direct: bool,
+}
+
+struct Group<'p> {
+    patch: &'p Patch,
+    leaves: Vec<usize>,
+}
+
 #[derive(Default)]
 struct Outcome {
     errors: Vec<PatchError>,
@@ -54,13 +71,16 @@ pub(super) fn resolve(
     skip_unmatched: bool,
     mut scan: impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Result<Resolved, Vec<PatchError>> {
-    let scanned = scan_scopes(patches, slices, &mut scan);
+    let expanded = expand(patches);
+    let scanned = scan_scopes(&expanded.leaves, slices, &mut scan);
     let mut outcome = Outcome::default();
 
-    for patch in patches {
+    let mut served = vec![false; expanded.leaves.len()];
+    for (position, leaf) in expanded.leaves.iter().enumerate() {
+        let patch = leaf.patch;
         let mut applicable = false;
         for (index, slice) in slices.iter().enumerate() {
-            if let Some(variant) = serving(patch.variants, slice.arch) {
+            if let Some(variant) = serving(leaf.variants, slice.arch) {
                 applicable = true;
                 let scan = match variant.locator {
                     Locator::Signature { scope, .. } => Some(lookup(&scanned, scope, index)),
@@ -77,16 +97,89 @@ pub(super) fn resolve(
                 );
             }
         }
-        if !applicable {
+        served[position] = applicable;
+        if applicable {
+            continue;
+        }
+        if leaf.direct {
             debug!("{}: not applicable, no slice selected", patch.name);
             outcome.errors.push(PatchError {
                 patch: patch.name,
                 arch: None,
                 kind: PatchErrorKind::NotApplicable,
             });
+        } else if let Some(group) = expanded
+            .groups
+            .iter()
+            .find(|group| group.leaves.contains(&position))
+        {
+            debug!(
+                "{}: not applicable, skipped in {}",
+                patch.name, group.patch.name
+            );
         }
     }
-    finish(outcome)
+    let unserved = expanded
+        .groups
+        .iter()
+        .filter(|group| !group.leaves.iter().any(|&leaf| served[leaf]))
+        .map(|group| {
+            debug!(
+                "{}: not applicable, no leaf selects a slice",
+                group.patch.name
+            );
+            PatchError {
+                patch: group.patch.name,
+                arch: None,
+                kind: PatchErrorKind::NotApplicable,
+            }
+        });
+    finish(outcome, unserved)
+}
+
+fn expand<'p>(patches: &[&'p Patch]) -> Expanded<'p> {
+    let mut leaves: Vec<Leaf<'p>> = Vec::new();
+    let mut groups = Vec::new();
+    for &patch in patches {
+        match &patch.body {
+            Body::Leaf(variants) => {
+                let index = intern(&mut leaves, patch, variants);
+                leaves[index].direct = true;
+            }
+            Body::Group(children) => {
+                let mut indices = Vec::with_capacity(children.len());
+                for &child in *children {
+                    let Body::Leaf(variants) = &child.body else {
+                        unreachable!("a group holds leaves only");
+                    };
+                    let index = intern(&mut leaves, child, variants);
+                    if !indices.contains(&index) {
+                        indices.push(index);
+                    }
+                }
+                groups.push(Group {
+                    patch,
+                    leaves: indices,
+                });
+            }
+        }
+    }
+    Expanded { leaves, groups }
+}
+
+// Index of the leaf equal to `patch`, added (not direct) when new.
+fn intern<'p>(leaves: &mut Vec<Leaf<'p>>, patch: &'p Patch, variants: &'static [Variant]) -> usize {
+    leaves
+        .iter()
+        .position(|leaf| leaf.patch == patch)
+        .unwrap_or_else(|| {
+            leaves.push(Leaf {
+                patch,
+                variants,
+                direct: false,
+            });
+            leaves.len() - 1
+        })
 }
 
 fn resolve_variant(
@@ -264,7 +357,10 @@ fn place(
     }
 }
 
-fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
+fn finish(
+    outcome: Outcome,
+    group_errors: impl IntoIterator<Item = PatchError>,
+) -> Result<Resolved, Vec<PatchError>> {
     let Outcome {
         mut errors,
         entries,
@@ -274,6 +370,7 @@ fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
     pending.retain(|write| seen.insert((write.offset, write.bytes)));
     pending.sort_by_key(|write| write.offset);
     errors.extend(overlaps(&pending));
+    errors.extend(group_errors);
 
     if !errors.is_empty() {
         return Err(errors);
@@ -311,19 +408,18 @@ fn selects(select: Select, arch: Arch) -> bool {
 
 // One `scan` call per distinct scope, in order of first use; a scope no serving variant uses is not scanned.
 fn scan_scopes(
-    patches: &[&Patch],
+    leaves: &[Leaf<'_>],
     slices: &[Slice],
     scan: &mut impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Vec<Scanned> {
     let mut scanned: Vec<Scanned> = Vec::new();
-    let scopes =
-        patches
-            .iter()
-            .flat_map(|patch| patch.variants)
-            .filter_map(|variant| match variant.locator {
-                Locator::Signature { scope, .. } => Some(scope),
-                Locator::Address(_) => None,
-            });
+    let scopes = leaves
+        .iter()
+        .flat_map(|leaf| leaf.variants)
+        .filter_map(|variant| match variant.locator {
+            Locator::Signature { scope, .. } => Some(scope),
+            Locator::Address(_) => None,
+        });
     for scope in scopes {
         if scanned.iter().any(|done| ptr::eq(done.scope, scope)) {
             continue;
@@ -332,8 +428,8 @@ fn scan_scopes(
             .iter()
             .enumerate()
             .filter(|(_, slice)| {
-                patches.iter().any(|patch| {
-                    serving(patch.variants, slice.arch).is_some_and(|variant| {
+                leaves.iter().any(|leaf| {
+                    serving(leaf.variants, slice.arch).is_some_and(|variant| {
                         matches!(variant.locator,
                             Locator::Signature { scope: used, .. } if ptr::eq(used, scope))
                     })

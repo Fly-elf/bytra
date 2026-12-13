@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::patch::Body;
 use super::{Matches, Patch};
 use crate::macho::Arch;
 pub use crate::macho::Family;
@@ -24,7 +25,17 @@ pub const fn check_version(version: &str) {
 }
 
 pub const fn leaf(name: &'static str, variants: &'static [Variant]) -> Patch {
-    Patch { name, variants }
+    Patch {
+        name,
+        body: Body::Leaf(variants),
+    }
+}
+
+pub const fn group(name: &'static str, leaves: &'static [&'static Patch]) -> Patch {
+    Patch {
+        name,
+        body: Body::Group(leaves),
+    }
 }
 
 #[derive(PartialEq, Eq)]

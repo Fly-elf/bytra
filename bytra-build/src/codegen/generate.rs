@@ -5,19 +5,33 @@ use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 
 use super::{
-    Area, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype, Variant,
+    Area, Composite, Family, Locator, Matches, Module, Patch, Place, Scope, Select, Subtype,
+    Variant,
 };
 use crate::error::{NameError, NameErrorKind};
 
 pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<NameError>> {
-    let idents = patch_idents(&module.patches)?;
+    let idents = patch_idents(&module.patches, &module.composites)?;
+    let (leaf_idents, composite_idents) = idents.split_at(module.patches.len());
 
     let scopes = scopes_module(&module.scopes);
     let patches = module
         .patches
         .iter()
-        .zip(&idents)
+        .zip(leaf_idents)
         .map(|(patch, ident)| patch_item(patch, ident));
+    let composites = module
+        .composites
+        .iter()
+        .zip(composite_idents)
+        .map(|(composite, ident)| {
+            let leaves: Vec<_> = composite
+                .leaves
+                .iter()
+                .map(|&leaf| &leaf_idents[leaf])
+                .collect();
+            composite_item(composite, ident, &leaves)
+        });
 
     for variant in module.patches.iter().flat_map(|patch| &patch.variants) {
         if let Locator::Signature { rule, .. } = &variant.locator {
@@ -28,6 +42,7 @@ pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<Nam
         const _: () = ::bytra::__private::check_version(#version);
         #scopes
         #(#patches)*
+        #(#composites)*
     };
     let file = syn::parse2::<syn::File>(tokens).expect("generated code is valid Rust");
     let source = prettyplease::unparse(&file);
@@ -35,16 +50,21 @@ pub(crate) fn generate(module: &Module, version: &str) -> Result<String, Vec<Nam
     Ok(source)
 }
 
-fn patch_idents(patches: &[Patch]) -> Result<Vec<Ident>, Vec<NameError>> {
-    let mut idents = Vec::with_capacity(patches.len());
+fn patch_idents(patches: &[Patch], composites: &[Composite]) -> Result<Vec<Ident>, Vec<NameError>> {
+    let names: Vec<&str> = patches
+        .iter()
+        .map(|patch| patch.name.as_str())
+        .chain(composites.iter().map(|composite| composite.name.as_str()))
+        .collect();
+    let mut idents = Vec::with_capacity(names.len());
     let mut errors = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
 
-    for (index, patch) in patches.iter().enumerate() {
-        let Some(ident) = identifier(&patch.name) else {
+    for (index, &name) in names.iter().enumerate() {
+        let Some(ident) = identifier(name) else {
             errors.push(NameError {
                 patch: index,
-                kind: NameErrorKind::Invalid(patch.name.clone()),
+                kind: NameErrorKind::Invalid(name.to_owned()),
             });
             continue;
         };
@@ -52,8 +72,8 @@ fn patch_idents(patches: &[Patch]) -> Result<Vec<Ident>, Vec<NameError>> {
             errors.push(NameError {
                 patch: index,
                 kind: NameErrorKind::Collision {
-                    name: patch.name.clone(),
-                    other: patches[earlier].name.clone(),
+                    name: name.to_owned(),
+                    other: names[earlier].to_owned(),
                 },
             });
             continue;
@@ -157,6 +177,22 @@ fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
         pub const #ident: &::bytra::Patch = &::bytra::__private::leaf(
             #name,
             const { &[#(#variants),*] },
+        );
+    }
+}
+
+fn composite_item(composite: &Composite, ident: &Ident, leaves: &[&Ident]) -> TokenStream {
+    let name = &composite.name;
+    let doc = composite.description.as_ref().map(|d| {
+        let text = format!(" {d}");
+        quote!(#[doc = #text])
+    });
+    quote! {
+        #doc
+        #[allow(dead_code)]
+        pub const #ident: &::bytra::Patch = &::bytra::__private::group(
+            #name,
+            const { &[#(#leaves),*] },
         );
     }
 }

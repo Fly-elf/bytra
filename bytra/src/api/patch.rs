@@ -8,6 +8,10 @@ use super::private::Variant;
 /// `&'static Patch` constant per patch. Two equal patches count as one, so a patch passed twice is
 /// applied once.
 ///
+/// A constant may also be a composite of other patches: passing it applies its children, each once
+/// even if several composites, or the patch itself, name it. See
+/// [`Patcher::apply`](crate::Patcher::apply) for how composites treat arches the target lacks.
+///
 /// `&Patch` iterates over itself, so `apply` takes a single patch as well as any collection of
 /// them.
 ///
@@ -36,7 +40,13 @@ use super::private::Variant;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Patch {
     pub(super) name: &'static str,
-    pub(super) variants: &'static [Variant],
+    pub(super) body: Body,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Body {
+    Leaf(&'static [Variant]),
+    Group(&'static [&'static Patch]),
 }
 
 impl<'p> IntoIterator for &'p Patch {

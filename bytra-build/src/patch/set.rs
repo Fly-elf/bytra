@@ -5,12 +5,13 @@ use std::{
 
 use log::{debug, trace};
 
+use super::composite;
 use super::content::{self, AsmStub};
 use super::failures::{Failures, at};
 use super::files::Files;
 use super::place::{Places, locate};
 use super::signature::{self, RuleSource, Yars};
-use super::{Locator, Patch, Scope, Variant};
+use super::{Composite, Locator, Patch, Scope, Variant};
 use crate::config::{
     self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef,
 };
@@ -18,6 +19,7 @@ use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
     patches: Vec<Patch>,
+    composites: Vec<Composite>,
     scopes: Vec<Scope>,
     files: Vec<PathBuf>,
     warnings: Vec<Diagnostic>,
@@ -64,11 +66,21 @@ impl PatchSet {
             &mut build.failures,
         );
         build.warn_short_expects();
-        build.finish(&files)
+        let composites = composite::flatten(
+            build.places,
+            config.composites,
+            &build.patches,
+            &mut build.failures,
+        );
+        build.finish(&files, composites)
     }
 
     pub(crate) fn patches(&self) -> &[Patch] {
         &self.patches
+    }
+
+    pub(crate) fn composites(&self) -> &[Composite] {
+        &self.composites
     }
 
     pub(crate) fn scopes(&self) -> &[Scope] {
@@ -332,7 +344,11 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn finish(self, files: &Files) -> Result<PatchSet, Vec<Diagnostic>> {
+    fn finish(
+        self,
+        files: &Files,
+        composites: Vec<Composite>,
+    ) -> Result<PatchSet, Vec<Diagnostic>> {
         let root = self.places.root;
         if !self.failures.is_empty() {
             return Err(self.failures.finish(root, files));
@@ -343,6 +359,7 @@ impl<'a> Build<'a> {
             .collect();
         Ok(PatchSet {
             patches: self.patches,
+            composites,
             scopes: self.scopes,
             files,
             warnings: self.warnings,
