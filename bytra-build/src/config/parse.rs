@@ -8,6 +8,7 @@ use toml::{
 use super::{Config, Settings, Spanned as Located};
 use crate::error::{ConfigError, ConfigErrorKind};
 
+mod fields;
 mod patch;
 mod scalar;
 mod value;

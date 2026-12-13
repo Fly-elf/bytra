@@ -1,11 +1,21 @@
 use crate::config::{Arch, Matches, Place};
-use crate::diagnostic::Location;
+use crate::diagnostic::{Location, variant_suffix};
 
 pub(crate) struct Patch {
     pub(crate) name: String,
     pub(crate) location: Location,
     pub(crate) description: Option<String>,
     pub(crate) variants: Vec<Variant>,
+}
+
+impl Patch {
+    pub(crate) fn variant_note(&self, arch: Option<Arch>) -> String {
+        if self.variants.len() > 1 {
+            variant_suffix(arch)
+        } else {
+            String::new()
+        }
+    }
 }
 
 pub(crate) struct Variant {
