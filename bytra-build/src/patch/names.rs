@@ -1,10 +1,8 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::collections::{HashMap, HashSet};
 
 use super::failures::Failures;
-use super::tree::{At, Tree, relative_to};
+use super::paths::{parent, relative_to};
+use super::tree::{At, Tree};
 use crate::config::{Include, Reference};
 use crate::diagnostic::Diagnostic;
 use crate::error::{CompositeError, LinkError};
@@ -207,7 +205,7 @@ impl Resolver<'_> {
             .collect();
 
         let renames = self.renames(file);
-        let dir = toml.path.parent().unwrap_or(Path::new(""));
+        let dir = parent(&toml.path);
         for (entry, include) in toml.config.includes.iter().enumerate() {
             match include {
                 Include::Path(path) => {

@@ -953,6 +953,7 @@ mod patch {
     mod files;
     mod model;
     mod names;
+    mod paths;
     mod place;
     mod set;
     mod signature;
