@@ -41,7 +41,6 @@ pub(crate) struct Patch {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) variants: Vec<Variant>,
-    #[expect(dead_code, reason = "skeleton")]
     pub(crate) public: bool,
 }
 

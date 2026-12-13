@@ -56,11 +56,16 @@ fn patch_idents(patches: &[Patch], composites: &[Composite]) -> Result<Vec<Ident
         .map(|patch| patch.name.as_str())
         .chain(composites.iter().map(|composite| composite.name.as_str()))
         .collect();
+    let private = |index: usize| patches.get(index).is_some_and(|patch| !patch.public);
     let mut idents = Vec::with_capacity(names.len());
     let mut errors = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
 
     for (index, &name) in names.iter().enumerate() {
+        if private(index) {
+            idents.push(format_ident!("__LEAF_{index}"));
+            continue;
+        }
         let Some(ident) = identifier(name) else {
             errors.push(NameError {
                 patch: index,
@@ -166,15 +171,20 @@ fn area(area: &Area) -> TokenStream {
 
 fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
     let name = &patch.name;
-    let doc = patch.description.as_ref().map(|d| {
-        let text = format!(" {d}");
-        quote!(#[doc = #text])
-    });
+    let doc = patch
+        .description
+        .as_ref()
+        .filter(|_| patch.public)
+        .map(|d| {
+            let text = format!(" {d}");
+            quote!(#[doc = #text])
+        });
+    let vis = patch.public.then(|| quote!(pub));
     let variants = patch.variants.iter().map(variant);
     quote! {
         #doc
         #[allow(dead_code)]
-        pub const #ident: &::bytra::Patch = &::bytra::__private::leaf(
+        #vis const #ident: &::bytra::Patch = &::bytra::__private::leaf(
             #name,
             const { &[#(#variants),*] },
         );
