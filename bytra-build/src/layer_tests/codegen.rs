@@ -94,6 +94,7 @@ fn patch(name: &str, description: Option<&str>, variants: Vec<Variant>) -> Patch
         name: name.to_owned(),
         description: description.map(str::to_owned),
         variants,
+        public: true,
     }
 }
 
@@ -224,6 +225,7 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
                     data: vec![0x40, 0x01, 0x80, 0x52],
                     expect: None,
                 }],
+                public: true,
             },
             Patch {
                 name: "banner".to_owned(),
@@ -234,6 +236,7 @@ fn a_module_shaped_like_the_usage_prototype_matches_its_snapshot() {
                     data: b"Registered\0".to_vec(),
                     expect: None,
                 }],
+                public: true,
             },
         ],
         composites: vec![],
@@ -1523,4 +1526,470 @@ fn a_composite_collision_text_names_both_names() {
     let module = grouped(&["a_b"], vec![composite("a-b", None, &[0])]);
     let text = name_errors(&module)[0].to_string();
     assert!(text.contains("a-b") && text.contains("a_b"), "{text}");
+}
+
+fn private(name: &str) -> Patch {
+    Patch {
+        public: false,
+        ..simple(name)
+    }
+}
+
+fn mixed(patches: Vec<Patch>, composites: Vec<Composite>) -> Module {
+    Module {
+        scopes: vec![any_scope()],
+        patches,
+        composites,
+    }
+}
+
+fn consts(src: &str) -> Vec<(String, bool)> {
+    let file: syn::File = syn::parse_str(src).expect("valid Rust");
+    file.items
+        .into_iter()
+        .filter_map(|item| match item {
+            syn::Item::Const(item) if item.ident != "_" => Some((
+                item.ident.to_string(),
+                matches!(item.vis, syn::Visibility::Public(_)),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn leaf_name(src: &str, ident: &str) -> String {
+    let file: syn::File = syn::parse_str(src).expect("valid Rust");
+    let item = file
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            syn::Item::Const(item) if item.ident == ident => Some(item),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no constant {ident}:\n{src}"));
+    let syn::Expr::Reference(reference) = *item.expr else {
+        panic!("not a reference:\n{src}");
+    };
+    let syn::Expr::Call(call) = *reference.expr else {
+        panic!("not a call:\n{src}");
+    };
+    let Some(syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(name),
+        ..
+    })) = call.args.first()
+    else {
+        panic!("first argument is not a string:\n{src}");
+    };
+    name.value()
+}
+
+#[test]
+fn a_private_leaf_is_a_private_const_with_a_generated_identifier() {
+    let src = source(&mixed(vec![private("x.toml::p")], vec![]));
+    assert_eq!(consts(&src), [("__LEAF_0".to_owned(), false)], "{src}");
+    assert!(!src.contains("pub const"), "{src}");
+}
+
+#[test]
+fn a_private_leaf_keeps_its_name_string_as_written() {
+    let src = source(&mixed(vec![private("x.toml::p")], vec![]));
+    assert_eq!(leaf_name(&src, "__LEAF_0"), "x.toml::p", "{src}");
+    assert!(
+        squeezed(&src)
+            .contains("__LEAF_0:&::bytra::Patch=&::bytra::__private::leaf(\"x.toml::p\","),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_private_leaf_is_marked_allow_dead_code() {
+    let src = source(&mixed(vec![private("x.toml::p")], vec![]));
+    let constant = src.find("const __LEAF_0:").expect("constant");
+    assert!(src[..constant].ends_with("#[allow(dead_code)]\n"), "{src}");
+}
+
+#[test]
+fn a_private_leaf_has_no_doc_comment() {
+    let leaf = Patch {
+        description: Some("Hidden detail.".to_owned()),
+        ..private("x.toml::p")
+    };
+    let src = source(&mixed(vec![leaf], vec![]));
+    assert!(!src.contains("///"), "{src}");
+    assert!(!src.contains("Hidden detail"), "{src}");
+    assert!(!src.contains("doc"), "{src}");
+}
+
+#[test]
+fn a_private_leaf_body_equals_the_public_one() {
+    let variants = || {
+        vec![
+            Variant {
+                select: Select::Family(Family::Arm64),
+                locator: signature(0, "p0", -4, Matches::Exactly(2), true),
+                data: vec![0x40, 0x01, 0x80, 0x52],
+                expect: Some(vec![0x3f]),
+            },
+            address_variant(Select::Any, 0x4000, &[0x90]),
+        ]
+    };
+    let public = source(&mixed(vec![patch("p", None, variants())], vec![]));
+    let hidden = source(&mixed(
+        vec![Patch {
+            public: false,
+            ..patch("p", None, variants())
+        }],
+        vec![],
+    ));
+    assert_eq!(
+        public.replace("pub const P:", "const __LEAF_0:"),
+        hidden,
+        "{hidden}"
+    );
+}
+
+#[test]
+fn public_leaves_are_unchanged_by_private_neighbours() {
+    let alone = source(&mixed(vec![simple("a")], vec![]));
+    let with = source(&mixed(vec![simple("a"), private("f.toml::b")], vec![]));
+    assert!(with.starts_with(&alone), "{with}");
+}
+
+#[test]
+fn a_public_leaf_keeps_its_pub_const_and_doc_comment_next_to_a_private_one() {
+    let documented = Patch {
+        description: Some("Public docs.".to_owned()),
+        ..simple("shown")
+    };
+    let src = source(&mixed(vec![private("f.toml::h"), documented], vec![]));
+    assert_eq!(
+        consts(&src),
+        [("__LEAF_0".to_owned(), false), ("SHOWN".to_owned(), true)],
+        "{src}"
+    );
+    assert!(
+        src.contains("/// Public docs.\n#[allow(dead_code)]\npub const SHOWN:"),
+        "{src}"
+    );
+}
+
+#[test]
+fn private_identifiers_use_the_leaf_index() {
+    let module = mixed(
+        vec![
+            simple("a"),
+            private("f.toml::b"),
+            simple("c"),
+            private("g.toml::d"),
+        ],
+        vec![],
+    );
+    let src = source(&module);
+    assert_eq!(
+        consts(&src),
+        [
+            ("A".to_owned(), true),
+            ("__LEAF_1".to_owned(), false),
+            ("C".to_owned(), true),
+            ("__LEAF_3".to_owned(), false),
+        ],
+        "{src}"
+    );
+    assert_eq!(leaf_name(&src, "__LEAF_1"), "f.toml::b");
+    assert_eq!(leaf_name(&src, "__LEAF_3"), "g.toml::d");
+}
+
+#[test]
+fn leaves_come_out_in_input_order_whether_public_or_private() {
+    let module = mixed(
+        vec![
+            private("f.toml::z"),
+            simple("m"),
+            private("f.toml::a"),
+            simple("b"),
+        ],
+        vec![],
+    );
+    let names: Vec<String> = consts(&source(&module)).into_iter().map(|c| c.0).collect();
+    assert_eq!(names, ["__LEAF_0", "M", "__LEAF_2", "B"]);
+}
+
+#[test]
+fn a_module_of_private_leaves_has_no_pub_const() {
+    let module = mixed(vec![private("f.toml::a"), private("f.toml::b")], vec![]);
+    let src = source(&module);
+    assert!(!src.contains("pub const"), "{src}");
+    assert_eq!(src.matches("__private::leaf(").count(), 2, "{src}");
+}
+
+#[test]
+fn private_leaf_names_are_not_checked_for_validity() {
+    let names = [
+        "x.toml::p",
+        "sub/dir/x.toml::p",
+        "../up/x.toml::p",
+        "x.toml::has-hyphen",
+        "x.toml::1starts_with_digit",
+        "has space::p",
+        "é::ü",
+        "::",
+        "",
+        "_",
+    ];
+    for name in names {
+        let src = source(&mixed(vec![private(name)], vec![]));
+        assert_eq!(leaf_name(&src, "__LEAF_0"), name, "{name:?}\n{src}");
+    }
+}
+
+#[test]
+fn a_hostile_private_name_still_gives_valid_source() {
+    let names = [
+        "say \"hi\"::p",
+        "back\\slash::p",
+        "line\nbreak::p",
+        "*/ fn injected() {} /*::p",
+        "ends with a backslash \\",
+    ];
+    for name in names {
+        let src = source(&mixed(vec![private(name)], vec![]));
+        let file: syn::File = syn::parse_str(&src).expect("valid Rust");
+        let fns = file
+            .items
+            .iter()
+            .filter(|item| matches!(item, syn::Item::Fn(_)))
+            .count();
+        assert_eq!(fns, 0, "{name:?}\n{src}");
+        assert_eq!(leaf_name(&src, "__LEAF_0"), name, "{src}");
+    }
+}
+
+#[test]
+fn private_leaves_with_the_same_name_do_not_collide() {
+    let module = mixed(
+        vec![
+            private("a.toml::p"),
+            private("a.toml::p"),
+            private("b.toml::p"),
+        ],
+        vec![],
+    );
+    let src = source(&module);
+    let names: Vec<String> = consts(&src).into_iter().map(|c| c.0).collect();
+    assert_eq!(names, ["__LEAF_0", "__LEAF_1", "__LEAF_2"], "{src}");
+}
+
+#[test]
+fn a_private_leaf_never_collides_with_a_public_one_of_the_same_name() {
+    let module = mixed(vec![simple("p"), private("p"), private("P")], vec![]);
+    let src = source(&module);
+    assert_eq!(
+        consts(&src),
+        [
+            ("P".to_owned(), true),
+            ("__LEAF_1".to_owned(), false),
+            ("__LEAF_2".to_owned(), false),
+        ],
+        "{src}"
+    );
+}
+
+#[test]
+fn a_public_name_shaped_like_a_private_identifier_does_not_clash() {
+    let module = mixed(
+        vec![private("f.toml::p"), simple("__leaf_0"), simple("__LEAF_1")],
+        vec![],
+    );
+    let src = source(&module);
+    let names: Vec<String> = consts(&src).into_iter().map(|c| c.0).collect();
+    let unique: std::collections::HashSet<_> = names.iter().collect();
+    assert_eq!(names.len(), 3, "{src}");
+    assert_eq!(unique.len(), 3, "{src}");
+}
+
+#[test]
+fn a_private_leaf_in_a_module_without_scopes_is_generated() {
+    let module = Module {
+        scopes: vec![],
+        patches: vec![Patch {
+            public: false,
+            ..patch(
+                "x.toml::at",
+                None,
+                vec![address_variant(Select::Any, 0x4000, &[0x90])],
+            )
+        }],
+        composites: vec![],
+    };
+    let src = source(&module);
+    assert_eq!(leaf_name(&src, "__LEAF_0"), "x.toml::at", "{src}");
+    assert!(!src.contains("__scopes {"), "{src}");
+}
+
+#[test]
+fn private_output_uses_only_fully_qualified_paths() {
+    let src = source(&mixed(
+        vec![private("x.toml::p")],
+        vec![composite("g", None, &[0])],
+    ));
+    assert!(
+        !src.lines()
+            .any(|line| line.trim_start().starts_with("use ")),
+        "{src}"
+    );
+    for (at, _) in src.match_indices("bytra::") {
+        assert!(
+            src[..at].ends_with("::"),
+            "unqualified path at {at}:\n{src}"
+        );
+    }
+}
+
+#[test]
+fn a_group_references_a_private_leaf_by_its_generated_identifier() {
+    let module = mixed(vec![private("x.toml::p")], vec![composite("g", None, &[0])]);
+    let src = source(&module);
+    assert!(
+        squeezed(&src).contains(concat!(
+            "pubconstG:&::bytra::Patch=",
+            "&::bytra::__private::group(\"g\",const{&[__LEAF_0]});"
+        )),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_group_lists_public_and_private_leaves_in_its_own_order() {
+    let module = mixed(
+        vec![
+            simple("first"),
+            private("f.toml::hidden"),
+            simple("last"),
+            private("g.toml::other"),
+        ],
+        vec![
+            composite("all", None, &[0, 1, 2, 3]),
+            composite("rev", None, &[3, 2, 1, 0]),
+            composite("hidden_only", None, &[3, 1]),
+        ],
+    );
+    let src = source(&module);
+    assert!(
+        composite_const(&src, "ALL").ends_with("const{&[FIRST,__LEAF_1,LAST,__LEAF_3]})"),
+        "{src}"
+    );
+    assert!(
+        composite_const(&src, "REV").ends_with("const{&[__LEAF_3,LAST,__LEAF_1,FIRST]})"),
+        "{src}"
+    );
+    assert!(
+        composite_const(&src, "HIDDEN_ONLY").ends_with("const{&[__LEAF_3,__LEAF_1]})"),
+        "{src}"
+    );
+}
+
+#[test]
+fn composites_stay_public_and_come_after_private_leaves() {
+    let module = mixed(
+        vec![private("f.toml::a"), simple("b"), private("f.toml::c")],
+        vec![composite("g", Some("Group docs."), &[0, 2])],
+    );
+    let src = source(&module);
+    assert_eq!(
+        consts(&src),
+        [
+            ("__LEAF_0".to_owned(), false),
+            ("B".to_owned(), true),
+            ("__LEAF_2".to_owned(), false),
+            ("G".to_owned(), true),
+        ],
+        "{src}"
+    );
+    assert!(
+        src.contains("/// Group docs.\n#[allow(dead_code)]\npub const G:"),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_composite_of_private_leaves_does_not_add_leaf_calls() {
+    let module = mixed(
+        vec![private("f.toml::a"), private("f.toml::b")],
+        vec![composite("g", None, &[0, 1])],
+    );
+    let src = source(&module);
+    assert_eq!(src.matches("__private::leaf(").count(), 2, "{src}");
+    assert_eq!(src.matches("__private::group(").count(), 1, "{src}");
+}
+
+#[test]
+fn a_composite_may_share_a_name_with_a_private_leaf() {
+    let module = mixed(
+        vec![private("hotfix")],
+        vec![composite("hotfix", None, &[0])],
+    );
+    let src = source(&module);
+    assert_eq!(
+        consts(&src),
+        [("__LEAF_0".to_owned(), false), ("HOTFIX".to_owned(), true)],
+        "{src}"
+    );
+}
+
+#[test]
+fn a_private_leaf_does_not_take_part_in_collisions_between_publics() {
+    let module = mixed(vec![simple("a-b"), private("a_b"), simple("A_B")], vec![]);
+    assert_eq!(name_errors(&module), vec![collision(2, "A_B", "a-b")]);
+}
+
+#[test]
+fn an_invalid_public_name_after_a_private_leaf_reports_its_patch_index() {
+    let module = mixed(vec![private("f.toml::a"), simple("1bad")], vec![]);
+    assert_eq!(name_errors(&module), vec![invalid(1, "1bad")]);
+}
+
+#[test]
+fn composite_name_errors_count_private_leaves_in_their_index() {
+    let module = mixed(
+        vec![private("f.toml::a"), simple("b"), private("f.toml::c")],
+        vec![composite("fine", None, &[1]), composite("1bad", None, &[0])],
+    );
+    assert_eq!(name_errors(&module), vec![invalid(4, "1bad")]);
+}
+
+#[test]
+fn a_composite_collides_with_a_public_leaf_past_private_ones() {
+    let module = mixed(
+        vec![private("f.toml::a"), simple("hotfix")],
+        vec![composite("HotFix", None, &[0, 1])],
+    );
+    assert_eq!(name_errors(&module), vec![collision(2, "HotFix", "hotfix")]);
+}
+
+#[test]
+fn name_errors_leave_no_source_even_with_private_leaves() {
+    let module = mixed(
+        vec![private("f.toml::a"), simple("1bad")],
+        vec![composite("g", None, &[0, 1])],
+    );
+    assert_eq!(generate(&module, VERSION), Err(vec![invalid(1, "1bad")]));
+}
+
+#[test]
+fn a_private_leaf_invalid_as_a_name_adds_no_error_next_to_valid_publics() {
+    let module = mixed(
+        vec![simple("ok"), private("1 not an ident"), simple("fine")],
+        vec![composite("g", None, &[0, 1, 2])],
+    );
+    let src = source(&module);
+    assert_eq!(
+        consts(&src),
+        [
+            ("OK".to_owned(), true),
+            ("__LEAF_1".to_owned(), false),
+            ("FINE".to_owned(), true),
+            ("G".to_owned(), true),
+        ],
+        "{src}"
+    );
 }
