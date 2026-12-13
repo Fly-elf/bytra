@@ -3,7 +3,8 @@
 //! [`compile`] checks every patch and fails the build, at file, line and column, on any mistake;
 //! [`include_patches!`] then brings in one constant per patch or composite. Keep `bytra` and
 //! `bytra-build` on the same version: the generated code does not compile otherwise. A large patch
-//! file can be [split across files](#several-patch-files).
+//! file can be [split across files](#several-patch-files). The build script runs on macOS hosts;
+//! Windows is not supported.
 //!
 //! `Cargo.toml`:
 //!
@@ -287,8 +288,8 @@
 //! | `arch` | Patches |
 //! |---|---|
 //! | none | every slice |
-//! | `"arm64"` | every arm64 slice: arm64, arm64e, arm64e.x1 |
-//! | `"x86_64"` | every x86-64 slice: x86_64, x86_64h |
+//! | `"arm64"` | every arm64 slice: `arm64`, `arm64e`, `arm64e.x1` |
+//! | `"x86_64"` | every x86-64 slice: `x86_64`, `x86_64h` |
 //! | `"arm64e"`, `"arm64e.x1"`, `"x86_64h"` | only slices of that subtype |
 //!
 //! `asm` and `address` need an `arch`, or an [arch variant](#arch-variants).
@@ -355,6 +356,30 @@
 //! | `arch` | not allowed on the patch or in a variant: the names are the arches |
 //! | `description` | on the patch only |
 //! | applies to | only the arches listed: `verbose-logs` above leaves a slice of another arch alone |
+//!
+//! ### Dotted keys
+//!
+//! A short variant needs no sub-table: `<arch>.<key>` on the patch is the same variant.
+//!
+//! ```toml
+//! [verbose-logs]
+//! description = "log_is_verbose() always returns true"
+//! segment = "__TEXT,__text"
+//! arm64.signature = "08 ?? ?? ?? 08 ?? ?? 39 1F 05 00 71"
+//! arm64.asm = '''
+//! mov w0, #1
+//! ret
+//! '''
+//! x86_64.signature = "55 48 89 E5 0F B6 47 ?? 3C 01"
+//! x86_64.asm = '''
+//! mov eax, 1
+//! ret
+//! '''
+//! ```
+//!
+//! This is `[verbose-logs.arm64]` and `[verbose-logs.x86_64]` with the same keys, under the same
+//! rules. A subtype is quoted, `"arm64e.x1".matches = 1`, and one arch written both ways is a
+//! duplicate key.
 //!
 //! Errors in a variant name it, as in [Errors](#errors).
 //!
@@ -606,7 +631,7 @@
 //! | The bytes at the write are | Result |
 //! |---|---|
 //! | `expect` | written |
-//! | already `data` | not written; [`Status::AlreadyApplied`] once every write of the patch is like this |
+//! | already `data` | not written; [`Status::AlreadyApplied`] once every write of the patch is like this, see [Applying twice](#applying-twice) |
 //! | anything else | the patch fails with [`PatchErrorKind::ExpectMismatch`] and nothing is written |
 //!
 //! Without `expect` the same bytes are written again and the status stays `Applied`. `expect` may
@@ -618,6 +643,32 @@
 //! ```
 //!
 //! [`compile`] prints each warning as `cargo::warning=…`: it does not fail the build.
+//!
+//! ### Applying twice
+//!
+//! A second run on a patched file is detected only if the locator finds the place again after the
+//! write. A signature that covers the bytes the patch wrote stops matching once they change.
+//!
+//! ```toml
+//! [covered]
+//! signature = "E8 ?? ?? ?? 00 90"    # the write below replaces the `90`
+//! offset = 5
+//! expect = "90"
+//! data = "CC"
+//!
+//! [uncovered]
+//! signature = "E8 ?? ?? ?? 00 ??"    # `??` over the written byte: matches either way
+//! offset = 5
+//! expect = "90"
+//! data = "CC"
+//! ```
+//!
+//! | The patch has | Second run |
+//! |---|---|
+//! | `expect` and an `address` | [`Status::AlreadyApplied`] |
+//! | `expect` and a signature with `??` over the written bytes, or an `offset` past the match | [`Status::AlreadyApplied`] |
+//! | `expect` and a signature that covers the written bytes (`covered` above) | fails with [`PatchErrorKind::MatchCount`] (`found: 0`); `Skipped` with `skip_unmatched` |
+//! | no `expect` | written again, `Applied`, where the locator finds the place; otherwise as the row above |
 //!
 //! # Keys
 //!
@@ -897,6 +948,11 @@
     "[`PatchErrorKind::ExpectMismatch`]: https://docs.rs/bytra/",
     env!("CARGO_PKG_VERSION"),
     "/bytra/enum.PatchErrorKind.html#variant.ExpectMismatch"
+)]
+#![doc = concat!(
+    "[`PatchErrorKind::MatchCount`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/enum.PatchErrorKind.html#variant.MatchCount"
 )]
 #![doc = concat!(
     "[`PatchErrorKind::NotApplicable`]: https://docs.rs/bytra/",

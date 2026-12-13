@@ -25,8 +25,9 @@ script into one Rust constant per patch, and `bytra` applies those constants to 
 - **Checked at build time**: every mistake in the patch file fails the build at its file, line and column.
 - **All or nothing**: every patch is resolved before anything is written; on failure the target is untouched and
   the error lists every failing patch, not just the first.
-- **Safe to re-apply**: `expect` checks the bytes before writing, and the report tells bytes written from bytes
-  found already patched.
+- **Checked writes**: `expect` checks the bytes before writing, and the report tells bytes written from bytes
+  found already patched. A second run reports the latter for a patch at an `address`, or whose signature does not
+  cover the bytes it writes; otherwise the signature no longer matches and the run fails.
 - **Composites**: one constant for a set of patches; a large patch set can be split across files and folders.
 - **Per slice**: restrict a patch to an architecture, a segment or section, and a number of matches.
 
@@ -80,6 +81,8 @@ More in [`examples/`](https://github.com/Fly-elf/bytra/tree/v0.1.0/examples): ru
 assembly, typed values, rules with several patterns, fat binaries, fixed addresses, error handling and patch sets
 split across files.
 
+Release notes: [`CHANGELOG.md`](https://github.com/Fly-elf/bytra/blob/v0.1.0/CHANGELOG.md).
+
 ## Installation
 
 ```sh
@@ -88,6 +91,8 @@ cargo add --build bytra-build
 ```
 
 Keep both crates on the same version: the generated code does not compile otherwise. Minimum Rust version: 1.100.
+
+The build script and the patcher run on macOS hosts; Windows is not supported.
 
 Patches written as assembly need `llc` from rustup's `llvm-tools` component:
 
