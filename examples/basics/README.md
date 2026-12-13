@@ -9,7 +9,7 @@ cargo run -q --manifest-path examples/basics/Cargo.toml --bin basic
 
 | Example | Shows |
 |---|---|
-| `basic` | Patch a copy of the app in place, print the `Report`, re-sign it and run it before and after. |
+| `basic` | Patch a copy of the app in place with the `everyday` composite (one constant for four patches), print the `Report`, re-sign it and run it before and after. |
 | `out_file` | Write the result to another file with `.out(path)`; the original stays untouched. |
 | `asm` | Patches written as assembly with `asm`, assembled at build time; needs `llvm-tools` (below). |
 | `typed_values` | Typed values (`{ text }`, `{ u32 }`), a rule picked from a `.yar` file and data read from a file. |
@@ -20,6 +20,9 @@ cargo run -q --manifest-path examples/basics/Cargo.toml --bin basic
 The demo binaries (fat, arm64-only and x86_64-only) are built by `build.rs`, which then runs
 `bytra_build::compile("patches.toml")`. A real project only needs that `compile` line and its own
 `patches.toml`. Each example declares `mod patches { bytra::include_patches!(); }` as your crate would.
+
+`patches.toml` ends with two composites: `everyday` groups four patches, and `everyday-arm64` nests it and adds
+`update-check-arm64-only`, which is skipped on a thin x86_64 binary instead of failing with `NotApplicable`.
 
 `patches.toml` sets `rules = "rules"` and `data = "data"`: the folders, relative to the patch file, where
 `"@banner.yar::release_banner"` signatures and `"@banner.txt"` data are read from.
