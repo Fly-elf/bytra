@@ -1,15 +1,19 @@
+mod bases;
+
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
     ops::Range,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use log::debug;
 
+use self::bases::{Bases, Setting};
 use super::files::Files;
+use super::paths::{io_path, normalize, parent, relative, relative_to, toml_files_below};
 use super::place::{Places, locate};
-use crate::config::{self, Config, Include, Reference, Spanned};
+use crate::config::{self, Config, Include, Reference};
 use crate::diagnostic::{Diagnostic, Location};
 use crate::error::LinkError;
 
@@ -34,19 +38,13 @@ pub(super) struct At {
     pub(super) span: Range<usize>,
 }
 
-#[derive(Clone, Copy)]
-enum Setting {
-    Rules,
-    Data,
-}
-
-// A base a file got: the explicit dir (`None`: the file's own), and the entry that brought it into
-// the chain of files without the setting.
-#[derive(Clone)]
-struct Inherited {
-    base: Option<PathBuf>,
-    from: usize,
-    span: Range<usize>,
+impl At {
+    pub(super) fn new(file: usize, span: &Range<usize>) -> At {
+        At {
+            file,
+            span: span.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -56,7 +54,7 @@ struct Loader {
     root_dir: PathBuf,
     canonical: HashMap<PathBuf, usize>,
     // per file, the explicit `rules` and `data` dirs it passes on: its own, else inherited
-    explicit: Vec<[Option<PathBuf>; 2]>,
+    explicit: Vec<Bases>,
     // (from, to, entry span) of every include, rename and qualified child, in the order reached
     edges: Vec<(usize, usize, Range<usize>)>,
     // (file the diagnostic is in, diagnostic): grouped by file at the end, each file's in the order
@@ -104,12 +102,17 @@ impl Tree {
     }
 
     pub(super) fn locate(&self, at: &At) -> Location {
-        let toml = &self.files[at.file];
-        locate(&toml.path, &toml.source, at.span.start)
+        self.files[at.file].locate(at.span.start)
     }
 
     pub(super) fn display_name(&self, file: usize) -> PathBuf {
         relative_to(&self.files[file].path, parent(&self.files[0].path))
+    }
+}
+
+impl TomlFile {
+    pub(super) fn locate(&self, offset: usize) -> Location {
+        locate(&self.path, &self.source, offset)
     }
 }
 
@@ -122,30 +125,23 @@ impl Loader {
         from: Option<usize>,
     ) -> usize {
         let index = self.files.len();
-        let config = match config::parse(&source) {
-            Ok(config) => config,
-            Err(errors) => {
-                for error in errors {
-                    let location = locate(&path, &source, error.span.start);
-                    self.diagnostics
-                        .push((index, Diagnostic::at(location, error.to_string())));
-                }
-                Config::default()
-            }
+        let (config, errors) = match config::parse(&source) {
+            Ok(config) => (config, Vec::new()),
+            Err(errors) => (Config::default(), errors),
         };
         let dir = parent(&path);
-        let inherited = |setting: usize| from.and_then(|from| self.explicit[from][setting].clone());
-        let base = |own: &Option<Spanned<PathBuf>>, setting| {
-            own.as_ref()
+        let inherited = |setting| from.and_then(|from| self.explicit[from].get(setting).cloned());
+        let base = |setting: Setting| {
+            setting
+                .of(&config.settings)
                 .map_or_else(|| inherited(setting), |own| Some(dir.join(&own.value)))
         };
-        let explicit = [
-            base(&config.settings.rules, 0),
-            base(&config.settings.data, 1),
-        ];
-        let [rules_dir, data_dir] = explicit
-            .clone()
-            .map(|base| base.unwrap_or_else(|| dir.to_path_buf()));
+        let explicit = Bases {
+            rules: base(Setting::Rules),
+            data: base(Setting::Data),
+        };
+        let or_own = |base: &Option<PathBuf>| base.clone().unwrap_or_else(|| dir.to_path_buf());
+        let (rules_dir, data_dir) = (or_own(&explicit.rules), or_own(&explicit.data));
         let includes = vec![Vec::new(); config.includes.len()];
         let references = config
             .composites
@@ -161,6 +157,11 @@ impl Loader {
             includes,
             references,
         });
+        for error in errors {
+            let location = self.files[index].locate(error.span.start);
+            self.diagnostics
+                .push((index, Diagnostic::at(location, error.to_string())));
+        }
         self.canonical.insert(canonical, index);
         self.explicit.push(explicit);
         self.walk(index);
@@ -207,7 +208,7 @@ impl Loader {
         }
         let own = fs::canonicalize(io_path(&self.files[file].path)).ok();
         let mut found = Vec::new();
-        if let Err((dir, error)) = scan(&path, &mut HashSet::new(), &mut found) {
+        if let Err((dir, error)) = toml_files_below(&path, &mut HashSet::new(), &mut found) {
             self.unreadable(file, span, &normalize(&dir), &error);
             return Vec::new();
         }
@@ -271,71 +272,6 @@ impl Loader {
         }
     }
 
-    // A file without its own setting passes on every base it got, so a conflict shows wherever an
-    // `"@path"` resolves through it, however many files without the setting lie in between.
-    fn bases(&mut self, setting: Setting) {
-        let (name, index) = match setting {
-            Setting::Rules => ("rules", 0),
-            Setting::Data => ("data", 1),
-        };
-        let originates =
-            |file: usize, loader: &Loader| file == 0 || loader.explicit_own(file, index);
-        let mut got: Vec<Vec<Inherited>> = vec![Vec::new(); self.files.len()];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (from, target, span) in &self.edges {
-                let (from, target) = (*from, *target);
-                if originates(target, self) {
-                    continue;
-                }
-                let passed: Vec<Inherited> = if originates(from, self) {
-                    let base = Inherited {
-                        base: self.explicit[from][index].clone(),
-                        from,
-                        span: span.clone(),
-                    };
-                    vec![base]
-                } else {
-                    got[from].clone()
-                };
-                for base in passed {
-                    if !got[target].iter().any(|known| known.base == base.base) {
-                        got[target].push(base);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        for (file, bases) in got.iter().enumerate() {
-            if bases.len() < 2 || !uses(&self.files[file].config, setting) {
-                continue;
-            }
-            let own_dir = parent(&self.files[file].path);
-            let dir =
-                |base: &Option<PathBuf>| base.clone().unwrap_or_else(|| own_dir.to_path_buf());
-            let first = &bases[0];
-            let Some(second) = bases
-                .iter()
-                .find(|other| !same_dir(&dir(&other.base), &dir(&first.base)))
-            else {
-                continue;
-            };
-            let error = LinkError::BaseConflict {
-                file: self.display(&self.files[file].path),
-                setting: name,
-                first: self.display(&self.files[first.from].path),
-                second: self.display(&self.files[second.from].path),
-            };
-            self.link(second.from, second.span.clone(), error);
-        }
-    }
-
-    fn explicit_own(&self, file: usize, index: usize) -> bool {
-        let settings = &self.files[file].config.settings;
-        [&settings.rules, &settings.data][index].is_some()
-    }
-
     // Include and rename edges only: a qualified composite child loads its file but is no edge.
     fn cycles(&mut self) {
         #[derive(Clone, Copy, PartialEq)]
@@ -388,8 +324,7 @@ impl Loader {
     }
 
     fn link(&mut self, file: usize, span: Range<usize>, error: LinkError) {
-        let toml = &self.files[file];
-        let location = locate(&toml.path, &toml.source, span.start);
+        let location = self.files[file].locate(span.start);
         self.diagnostics
             .push((file, Diagnostic::at(location, error.to_string())));
     }
@@ -397,100 +332,4 @@ impl Loader {
     fn display(&self, path: &Path) -> PathBuf {
         relative(&normalize(path), &self.root_dir)
     }
-}
-
-fn uses(config: &Config, setting: Setting) -> bool {
-    config
-        .patches
-        .iter()
-        .flat_map(|patch| &patch.variants)
-        .any(|variant| match setting {
-            Setting::Rules => variant.rules_file().is_some(),
-            Setting::Data => variant.data_files().next().is_some(),
-        })
-}
-
-// Every `*.toml` below `dir`, skipping names that start with `.`; symlinked directories are
-// followed once each.
-fn scan(
-    dir: &Path,
-    seen: &mut HashSet<PathBuf>,
-    found: &mut Vec<PathBuf>,
-) -> Result<(), (PathBuf, io::Error)> {
-    let fail = |error| (dir.to_path_buf(), error);
-    if !seen.insert(fs::canonicalize(io_path(dir)).map_err(fail)?) {
-        return Ok(());
-    }
-    for entry in fs::read_dir(io_path(dir)).map_err(fail)? {
-        let path = entry.map_err(fail)?.path();
-        let hidden = path
-            .file_name()
-            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
-        if hidden {
-            continue;
-        }
-        if path.is_dir() {
-            scan(&path, seen, found)?;
-        } else if path.extension().is_some_and(|ext| ext == "toml") {
-            found.push(path);
-        }
-    }
-    Ok(())
-}
-
-fn same_dir(a: &Path, b: &Path) -> bool {
-    let key = |path: &Path| fs::canonicalize(io_path(path)).unwrap_or_else(|_| normalize(path));
-    key(a) == key(b)
-}
-
-fn parent(path: &Path) -> &Path {
-    path.parent().unwrap_or(Path::new(""))
-}
-
-fn io_path(path: &Path) -> &Path {
-    if path.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        path
-    }
-}
-
-// Drops `.` and folds `x/..` only when `x` is a normal component.
-fn normalize(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir
-                if matches!(normal.components().next_back(), Some(Component::Normal(_))) =>
-            {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
-    }
-    normal
-}
-
-// `path` relative to `base`, both normalised; `path` itself when `base` has a `..` past the
-// common prefix.
-fn relative(path: &Path, base: &Path) -> PathBuf {
-    let path: Vec<_> = path.components().collect();
-    let base: Vec<_> = base.components().collect();
-    let common = path.iter().zip(&base).take_while(|(a, b)| a == b).count();
-    if base[common..]
-        .iter()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return path.iter().collect();
-    }
-    base[common..]
-        .iter()
-        .map(|_| Component::ParentDir)
-        .chain(path[common..].iter().copied())
-        .collect()
-}
-
-pub(super) fn relative_to(path: &Path, dir: &Path) -> PathBuf {
-    relative(&normalize(path), &normalize(dir))
 }

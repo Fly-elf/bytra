@@ -948,11 +948,13 @@ mod config {
 }
 
 mod patch {
+    mod build;
     mod content;
     mod failures;
     mod files;
     mod model;
     mod names;
+    mod paths;
     mod place;
     mod set;
     mod signature;
