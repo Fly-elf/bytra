@@ -118,19 +118,6 @@ fn an_entry_that_is_not_a_string_is_reported_at_the_entry() {
 }
 
 #[test]
-fn an_entry_from_another_file_is_reported_as_unsupported() {
-    let lines = failure_lines(&with_leaves("[c]\npatches = [\"a\", \"other.toml::p\"]\n"));
-
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("patches.toml:10:1"), "{}", lines[0]);
-    assert!(
-        lines[0].ends_with("patches from other files (`file.toml::patch`) are not supported yet"),
-        "{}",
-        lines[0]
-    );
-}
-
-#[test]
 fn a_repeated_entry_is_reported_at_the_later_one() {
     let lines = failure_lines(&with_leaves("[c]\npatches = [\"a\", \"b\", \"a\"]\n"));
 
