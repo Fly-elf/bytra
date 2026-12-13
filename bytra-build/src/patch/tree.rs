@@ -38,6 +38,15 @@ pub(super) struct At {
     pub(super) span: Range<usize>,
 }
 
+impl At {
+    pub(super) fn new(file: usize, span: &Range<usize>) -> At {
+        At {
+            file,
+            span: span.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Loader {
     files: Vec<TomlFile>,

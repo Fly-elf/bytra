@@ -1,4 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::Path,
+};
 
 use super::failures::Failures;
 use super::paths::{parent, relative_to};
@@ -86,6 +90,16 @@ struct Resolver<'a> {
     open: Vec<(usize, usize)>,
 }
 
+// Leaves in `Resolution` order, indexed by identity.
+#[derive(Default)]
+struct Leaves {
+    list: Vec<Leaf>,
+    indices: HashMap<(usize, usize), usize>,
+}
+
+// Identity → (include entry, new name, rename key).
+type Renames = HashMap<Id, (usize, String, At)>;
+
 pub(super) fn resolve(tree: &Tree, failures: &mut Failures) -> Resolution {
     let mut resolver = Resolver {
         tree,
@@ -96,45 +110,65 @@ pub(super) fn resolve(tree: &Tree, failures: &mut Failures) -> Resolution {
         open: Vec::new(),
     };
     resolver.visible(0);
+    let mut leaves = Leaves::default();
+    let mut composites = resolver.root(&mut leaves);
+    for group in &mut composites {
+        group.leaves = resolver.members(group.file, group.index, &mut leaves);
+    }
+    Resolution {
+        leaves: leaves.list,
+        composites,
+    }
+}
 
-    let mut leaves = Vec::new();
-    let mut indices: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut groups = Vec::new();
-    let mut seen = HashSet::new();
-    for named in &resolver.sets[0]
-        .as_ref()
-        .expect("the root set is resolved")
-        .list
-    {
-        if !seen.insert(named.id) {
-            continue;
-        }
-        match named.id {
-            Id::Leaf(file, index) => {
-                indices.insert((file, index), leaves.len());
-                leaves.push(Leaf {
+impl Resolver<'_> {
+    // Each identity of the root's visible set once: leaves as public leaves, composites as groups
+    // still without members.
+    fn root(&self, leaves: &mut Leaves) -> Vec<Group> {
+        let mut groups = Vec::new();
+        let mut seen = HashSet::new();
+        for named in &self.sets[0]
+            .as_ref()
+            .expect("the root set is resolved")
+            .list
+        {
+            if !seen.insert(named.id) {
+                continue;
+            }
+            match named.id {
+                Id::Leaf(file, index) => {
+                    leaves.indices.insert((file, index), leaves.list.len());
+                    leaves.list.push(Leaf {
+                        file,
+                        index,
+                        name: named.name.clone(),
+                        public: true,
+                        at: named.at.clone(),
+                    });
+                }
+                Id::Composite(file, index) => groups.push(Group {
                     file,
                     index,
                     name: named.name.clone(),
-                    public: true,
                     at: named.at.clone(),
-                });
-            }
-            Id::Composite(file, index) => {
-                groups.push((file, index, named.name.clone(), named.at.clone()))
+                    leaves: Vec::new(),
+                }),
             }
         }
+        groups
     }
 
-    let mut composites = Vec::with_capacity(groups.len());
-    for (file, index, name, at) in groups {
-        resolver.flatten(file, index);
-        let members = resolver.flat[&(file, index)]
+    // A composite's leaves as indices into `leaves`; one the root doesn't see is added, not
+    // public, as `file.toml::name`.
+    fn members(&mut self, file: usize, index: usize, leaves: &mut Leaves) -> Vec<usize> {
+        self.flatten(file, index);
+        let tree = self.tree;
+        self.flat[&(file, index)]
             .iter()
             .map(|&(leaf_file, leaf)| {
-                *indices.entry((leaf_file, leaf)).or_insert_with(|| {
+                *leaves.indices.entry((leaf_file, leaf)).or_insert_with(|| {
                     let def = &tree.files[leaf_file].config.patches[leaf];
-                    leaves.push(Leaf {
+                    leaves.list.push(Leaf {
                         file: leaf_file,
                         index: leaf,
                         name: format!(
@@ -143,104 +177,45 @@ pub(super) fn resolve(tree: &Tree, failures: &mut Failures) -> Resolution {
                             def.name.value
                         ),
                         public: false,
-                        at: At {
-                            file: leaf_file,
-                            span: def.name.span.clone(),
-                        },
+                        at: At::new(leaf_file, &def.name.span),
                     });
-                    leaves.len() - 1
+                    leaves.list.len() - 1
                 })
             })
-            .collect();
-        composites.push(Group {
-            file,
-            index,
-            name,
-            at,
-            leaves: members,
-        });
+            .collect()
     }
-    Resolution { leaves, composites }
-}
 
-impl Resolver<'_> {
     fn visible(&mut self, file: usize) {
         if self.sets[file].is_some() {
             return;
         }
-        let tree = self.tree;
-        let toml = &tree.files[file];
-        for &target in toml.includes.iter().flatten() {
+        for &target in self.tree.files[file].includes.iter().flatten() {
             self.visible(target);
         }
+        let candidates = self.candidates(file);
+        self.sets[file] = Some(self.admit(candidates));
+    }
 
-        let own = |id: Id, span: &std::ops::Range<usize>, name: &str| {
-            let at = At {
-                file,
-                span: span.clone(),
-            };
-            Candidate {
-                name: name.to_owned(),
-                id,
-                at: at.clone(),
-                hint: name.to_owned(),
-                entry: at,
-            }
-        };
-        let mut candidates: Vec<Candidate> = toml
-            .config
-            .patches
-            .iter()
-            .enumerate()
-            .map(|(index, def)| own(Id::Leaf(file, index), &def.name.span, &def.name.value))
-            .chain(
-                toml.config
-                    .composites
-                    .iter()
-                    .enumerate()
-                    .map(|(index, def)| {
-                        own(Id::Composite(file, index), &def.name.span, &def.name.value)
-                    }),
-            )
-            .collect();
-
+    // Own patches and composites first, then each include entry's names in entry order.
+    fn candidates(&mut self, file: usize) -> Vec<Candidate> {
+        let tree = self.tree;
+        let toml = &tree.files[file];
+        let mut candidates = self.own(file);
         let renames = self.renames(file);
         let dir = parent(&toml.path);
         for (entry, include) in toml.config.includes.iter().enumerate() {
             match include {
                 Include::Path(path) => {
-                    let entry_at = At {
-                        file,
-                        span: path.span.clone(),
-                    };
+                    let entry_at = At::new(file, &path.span);
                     for &target in &toml.includes[entry] {
-                        let target_path = relative_to(&tree.files[target].path, dir);
-                        let set = self.sets[target]
-                            .as_ref()
-                            .expect("included sets come first");
-                        candidates.extend(set.list.iter().map(|named| {
-                            let (name, at) = match renames.get(&named.id) {
-                                Some((_, name, at)) => (name.clone(), at.clone()),
-                                None => (named.name.clone(), named.at.clone()),
-                            };
-                            Candidate {
-                                name,
-                                id: named.id,
-                                at,
-                                hint: format!("{}::{}", target_path.display(), named.name),
-                                entry: entry_at.clone(),
-                            }
-                        }));
+                        candidates.extend(self.included(target, dir, &renames, &entry_at));
                     }
                 }
                 Include::Rename { name, target } => {
                     let Some((id, _)) = renames.iter().find(|(_, (e, ..))| *e == entry) else {
                         continue;
                     };
-                    let at = At {
-                        file,
-                        span: name.span.clone(),
-                    };
+                    let at = At::new(file, &name.span);
                     candidates.push(Candidate {
                         name: name.value.clone(),
                         id: *id,
@@ -251,7 +226,62 @@ impl Resolver<'_> {
                 }
             }
         }
+        candidates
+    }
 
+    fn own(&self, file: usize) -> Vec<Candidate> {
+        let config = &self.tree.files[file].config;
+        let own = |id: Id, span: &Range<usize>, name: &str| {
+            let at = At::new(file, span);
+            Candidate {
+                name: name.to_owned(),
+                id,
+                at: at.clone(),
+                hint: name.to_owned(),
+                entry: at,
+            }
+        };
+        config
+            .patches
+            .iter()
+            .enumerate()
+            .map(|(index, def)| own(Id::Leaf(file, index), &def.name.span, &def.name.value))
+            .chain(config.composites.iter().enumerate().map(|(index, def)| {
+                own(Id::Composite(file, index), &def.name.span, &def.name.value)
+            }))
+            .collect()
+    }
+
+    // The names `target`'s set shows through a path include at `entry`, renames applied.
+    fn included<'s>(
+        &'s self,
+        target: usize,
+        dir: &Path,
+        renames: &'s Renames,
+        entry: &'s At,
+    ) -> impl Iterator<Item = Candidate> + 's {
+        let target_path = relative_to(&self.tree.files[target].path, dir);
+        let set = self.sets[target]
+            .as_ref()
+            .expect("included sets come first");
+        set.list.iter().map(move |named| {
+            let (name, at) = match renames.get(&named.id) {
+                Some((_, name, at)) => (name.clone(), at.clone()),
+                None => (named.name.clone(), named.at.clone()),
+            };
+            Candidate {
+                name,
+                id: named.id,
+                at,
+                hint: format!("{}::{}", target_path.display(), named.name),
+                entry: entry.clone(),
+            }
+        })
+    }
+
+    // The first identity to claim a name keeps it; a clash is reported once per name.
+    fn admit(&mut self, candidates: Vec<Candidate>) -> Visible {
+        let tree = self.tree;
         let mut set = Visible::default();
         let mut clashed = HashSet::new();
         for candidate in candidates {
@@ -278,14 +308,14 @@ impl Resolver<'_> {
                 }
             }
         }
-        self.sets[file] = Some(set);
+        set
     }
 
     // Identity → (include entry, new name, rename key) for each valid rename of `file`.
-    fn renames(&mut self, file: usize) -> HashMap<Id, (usize, String, At)> {
+    fn renames(&mut self, file: usize) -> Renames {
         let tree = self.tree;
         let toml = &tree.files[file];
-        let mut renames: HashMap<Id, (usize, String, At)> = HashMap::new();
+        let mut renames = Renames::new();
         for (entry, include) in toml.config.includes.iter().enumerate() {
             let Include::Rename { name, target } = include else {
                 continue;
@@ -299,17 +329,11 @@ impl Resolver<'_> {
                     file: tree.display_name(target_file),
                     name: target.value.name.clone(),
                 };
-                let at = At {
-                    file,
-                    span: target.span.clone(),
-                };
+                let at = At::new(file, &target.span);
                 self.link(&at, error.to_string());
                 continue;
             };
-            let key = At {
-                file,
-                span: name.span.clone(),
-            };
+            let key = At::new(file, &name.span);
             if let Some((_, first, _)) = renames.get(&id) {
                 let error = LinkError::RenamedTwice {
                     file: tree.display_name(id.file()),
@@ -354,10 +378,7 @@ impl Resolver<'_> {
                 ),
             };
             self.visible(set_file);
-            let at = At {
-                file,
-                span: def.span.clone(),
-            };
+            let at = At::new(file, &def.span);
             match self.sets[set_file].as_ref().and_then(|set| set.get(name)) {
                 None => {
                     let message = match &def.value {
@@ -376,16 +397,7 @@ impl Resolver<'_> {
                 Some(Id::Composite(inner_file, inner))
                     if self.states.get(&(inner_file, inner)) == Some(&State::Open) =>
                 {
-                    let start = self
-                        .open
-                        .iter()
-                        .position(|&open| open == (inner_file, inner))
-                        .unwrap_or(0);
-                    let path = self.open[start..]
-                        .iter()
-                        .chain([&(inner_file, inner)])
-                        .map(|&(f, c)| tree.files[f].config.composites[c].name.value.clone())
-                        .collect();
+                    let path = self.cycle((inner_file, inner));
                     self.link(&at, CompositeError::Cycle(path).to_string());
                 }
                 Some(Id::Composite(inner_file, inner)) => {
@@ -400,6 +412,20 @@ impl Resolver<'_> {
         self.open.pop();
         self.states.insert((file, index), State::Done);
         self.flat.insert((file, index), leaves);
+    }
+
+    // Names of the open composites from `closing` on, then `closing` again.
+    fn cycle(&self, closing: (usize, usize)) -> Vec<String> {
+        let start = self
+            .open
+            .iter()
+            .position(|&open| open == closing)
+            .unwrap_or(0);
+        self.open[start..]
+            .iter()
+            .chain([&closing])
+            .map(|&(f, c)| self.tree.files[f].config.composites[c].name.value.clone())
+            .collect()
     }
 
     fn def_name(&self, id: Id) -> &str {
