@@ -99,6 +99,11 @@ impl Patcher {
     /// [`Matches`](crate::Matches) says. An empty collection still reads the target and returns an
     /// empty [`Report`].
     ///
+    /// A composite expands to its children, each applied once. Inside a composite, a child whose
+    /// arch the target lacks is skipped; a composite with no applicable child fails with
+    /// [`NotApplicable`](crate::PatchErrorKind::NotApplicable) under its own name. A child passed
+    /// directly keeps failing when its arch is absent, even if a composite also names it.
+    ///
     /// Applying patches to a file they already patched is safe for a patch that sets `expect`: it
     /// reports [`Status::AlreadyApplied`](crate::Status::AlreadyApplied) and writes nothing.
     ///
