@@ -119,20 +119,22 @@ pub(super) fn resolve(
             );
         }
     }
-    for group in &expanded.groups {
-        if !group.leaves.iter().any(|&leaf| served[leaf]) {
+    let unserved = expanded
+        .groups
+        .iter()
+        .filter(|group| !group.leaves.iter().any(|&leaf| served[leaf]))
+        .map(|group| {
             debug!(
                 "{}: not applicable, no leaf selects a slice",
                 group.patch.name
             );
-            outcome.errors.push(PatchError {
+            PatchError {
                 patch: group.patch.name,
                 arch: None,
                 kind: PatchErrorKind::NotApplicable,
-            });
-        }
-    }
-    finish(outcome)
+            }
+        });
+    finish(outcome, unserved)
 }
 
 fn expand<'p>(patches: &[&'p Patch]) -> Expanded<'p> {
@@ -355,7 +357,10 @@ fn place(
     }
 }
 
-fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
+fn finish(
+    outcome: Outcome,
+    group_errors: impl IntoIterator<Item = PatchError>,
+) -> Result<Resolved, Vec<PatchError>> {
     let Outcome {
         mut errors,
         entries,
@@ -365,6 +370,7 @@ fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
     pending.retain(|write| seen.insert((write.offset, write.bytes)));
     pending.sort_by_key(|write| write.offset);
     errors.extend(overlaps(&pending));
+    errors.extend(group_errors);
 
     if !errors.is_empty() {
         return Err(errors);
