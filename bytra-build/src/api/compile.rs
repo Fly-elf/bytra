@@ -18,7 +18,7 @@ use log::{debug, info};
 
 use crate::codegen;
 use crate::config;
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, Location};
 use crate::error::Error;
 use crate::patch::{self, PatchSet};
 
@@ -115,7 +115,7 @@ fn build(path: &Path) -> Result<(Vec<PathBuf>, Vec<Diagnostic>), Vec<Diagnostic>
         errors
             .iter()
             .map(|error| Diagnostic {
-                location: Some(set.patches()[error.patch].location.clone()),
+                location: Some(name_location(&set, error.patch)),
                 message: error.to_string(),
             })
             .collect::<Vec<_>>()
@@ -142,10 +142,11 @@ fn module(set: &PatchSet) -> codegen::Module {
         })
         .collect();
     let patches = set.patches().iter().map(patch).collect();
+    let composites = set.composites().iter().map(composite).collect();
     codegen::Module {
         scopes,
         patches,
-        composites: Vec::new(),
+        composites,
     }
 }
 
@@ -213,10 +214,21 @@ fn patch(patch: &patch::Patch) -> codegen::Patch {
     }
 }
 
-#[expect(dead_code, reason = "skeleton")]
-#[expect(unused_variables, reason = "skeleton")]
 fn composite(composite: &patch::Composite) -> codegen::Composite {
-    todo!()
+    codegen::Composite {
+        name: composite.name.clone(),
+        description: composite.description.clone(),
+        leaves: composite.leaves.clone(),
+    }
+}
+
+fn name_location(set: &PatchSet, index: usize) -> Location {
+    match set.patches().get(index) {
+        Some(patch) => patch.location.clone(),
+        None => set.composites()[index - set.patches().len()]
+            .location
+            .clone(),
+    }
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {
