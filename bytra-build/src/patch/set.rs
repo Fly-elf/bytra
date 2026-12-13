@@ -1,20 +1,16 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{mem, path::PathBuf};
 
 use log::{debug, trace};
 
-use super::composite;
 use super::content::{self, AsmStub};
 use super::failures::{Failures, at};
 use super::files::Files;
-use super::place::{Places, locate};
+use super::names::{self, Leaf};
+use super::place::Places;
 use super::signature::{self, RuleSource, Yars};
+use super::tree::{self, Tree};
 use super::{Composite, Locator, Patch, Scope, Variant};
-use crate::config::{
-    self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef,
-};
+use crate::config::{self, Arch, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef};
 use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
@@ -29,7 +25,10 @@ pub(crate) struct PatchSet {
 type FileIndices = (Option<usize>, Option<usize>, Option<usize>);
 
 struct Build<'a> {
-    places: Places<'a>,
+    tree: &'a Tree,
+    files: &'a Files,
+    // TOML file of the patch being added
+    file: usize,
     failures: Failures,
     yars: Yars<'a>,
     scopes: Vec<Scope>,
@@ -42,37 +41,61 @@ struct Build<'a> {
 }
 
 impl PatchSet {
-    pub(crate) fn load(root: &Path) -> Result<Self, Vec<Diagnostic>> {
-        let source = read_root(root)?;
-        let config = parse_config(root, &source)?;
+    // Only the resolved leaves are built: the other patches of a file reached through a
+    // `file.toml::patch` entry read no file, compile no rule and assemble nothing.
+    pub(crate) fn load(root: &std::path::Path) -> Result<Self, Vec<Diagnostic>> {
+        let mut tree = tree::load(root)?;
+        let mut failures = Failures::default();
+        let resolution = names::resolve(&tree, &mut failures);
+        let mut defs: Vec<Vec<Option<PatchDef>>> = tree
+            .files
+            .iter_mut()
+            .map(|file| {
+                mem::take(&mut file.config.patches)
+                    .into_iter()
+                    .map(Some)
+                    .collect()
+            })
+            .collect();
+        let leaves: Vec<(Leaf, PatchDef)> = resolution
+            .leaves
+            .into_iter()
+            .map(|leaf| {
+                let def = defs[leaf.file][leaf.index]
+                    .take()
+                    .expect("a leaf resolves once");
+                (leaf, def)
+            })
+            .collect();
 
-        let (files, reads) = read_files(root, &config);
-        let places = Places {
-            root,
-            source: &source,
-            files: &files,
-        };
-        let mut build = Build::new(places, &reads);
-
-        debug!("loaded {} patches", config.patches.len());
-        for (def, indices) in config.patches.into_iter().zip(reads) {
-            build.add(def, indices);
+        let (files, reads) = read_files(&tree, &leaves);
+        let mut build = Build::new(&tree, &files, failures, &reads);
+        debug!("loaded {} patches", leaves.len());
+        for ((leaf, def), indices) in leaves.into_iter().zip(reads) {
+            build.add(leaf, def, indices);
         }
         build.compile_scopes();
         content::assemble(
-            build.places,
+            &tree,
+            &files,
             &build.stubs,
             &mut build.patches,
             &mut build.failures,
         );
         build.warn_short_expects();
-        let composites = composite::flatten(
-            build.places,
-            config.composites,
-            &build.patches,
-            &mut build.failures,
-        );
-        build.finish(&files, composites)
+        let composites = resolution
+            .composites
+            .into_iter()
+            .map(|group| Composite {
+                location: tree.locate(&group.at),
+                name: group.name,
+                description: tree.files[group.file].config.composites[group.index]
+                    .description
+                    .clone(),
+                leaves: group.leaves,
+            })
+            .collect();
+        build.finish(composites)
     }
 
     pub(crate) fn patches(&self) -> &[Patch] {
@@ -96,69 +119,59 @@ impl PatchSet {
     }
 }
 
-fn read_root(root: &Path) -> Result<String, Vec<Diagnostic>> {
-    fs::read_to_string(root).map_err(|error| {
-        vec![Diagnostic {
-            location: None,
-            message: format!("{}: {error}", root.display()),
-        }]
-    })
-}
-
-fn parse_config(root: &Path, source: &str) -> Result<Config, Vec<Diagnostic>> {
-    config::parse(source).map_err(|errors| {
-        errors
-            .iter()
-            .map(|error| at(locate(root, source, error.span.start), error.to_string()))
-            .collect()
-    })
-}
-
-fn read_files(root: &Path, config: &Config) -> (Files, Vec<Vec<FileIndices>>) {
-    let dir = root.parent().unwrap_or(Path::new(""));
-    let base = |setting: Option<&Spanned<PathBuf>>| {
-        setting.map_or_else(|| dir.to_path_buf(), |path| dir.join(&path.value))
-    };
-    let rules_dir = base(config.settings.rules.as_ref());
-    let data_dir = base(config.settings.data.as_ref());
-
+fn read_files(tree: &Tree, leaves: &[(Leaf, PatchDef)]) -> (Files, Vec<Vec<FileIndices>>) {
     let mut files = Files::default();
-    let mut read = |def: &VariantDef| {
-        let signature = match &def.locator {
-            config::Locator::Signature {
-                signature: Signature::File { path, .. },
-                ..
-            } => Some(files.read(&rules_dir.join(&path.value))),
-            config::Locator::Signature { .. } | config::Locator::Address(_) => None,
-        };
-        let content = match &def.content {
-            Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
-                Some(files.read(&data_dir.join(&path.value)))
-            }
-            Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
-        };
-        let expect = match &def.expect {
-            Some(Spanned {
-                value: Value::File(path),
-                ..
-            }) => Some(files.read(&data_dir.join(&path.value))),
-            Some(_) | None => None,
-        };
-        (signature, content, expect)
-    };
-    let reads = config
-        .patches
+    let reads = leaves
         .iter()
-        .map(|def| def.variants.iter().map(&mut read).collect())
+        .map(|(leaf, def)| {
+            let toml = &tree.files[leaf.file];
+            def.variants
+                .iter()
+                .map(|variant| read_variant(&mut files, &toml.rules_dir, &toml.data_dir, variant))
+                .collect()
+        })
         .collect();
     (files, reads)
 }
 
+fn read_variant(
+    files: &mut Files,
+    rules_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    def: &VariantDef,
+) -> FileIndices {
+    let signature = match &def.locator {
+        config::Locator::Signature {
+            signature: Signature::File { path, .. },
+            ..
+        } => Some(files.read(&rules_dir.join(&path.value))),
+        config::Locator::Signature { .. } | config::Locator::Address(_) => None,
+    };
+    let content = match &def.content {
+        Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
+            Some(files.read(&data_dir.join(&path.value)))
+        }
+        Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
+    };
+    let expect = match &def.expect {
+        Some(Spanned {
+            value: Value::File(path),
+            ..
+        }) => Some(files.read(&data_dir.join(&path.value))),
+        Some(_) | None => None,
+    };
+    (signature, content, expect)
+}
+
 impl<'a> Build<'a> {
-    fn new(places: Places<'a>, reads: &[Vec<FileIndices>]) -> Self {
-        let mut failures = Failures::default();
+    fn new(
+        tree: &'a Tree,
+        files: &'a Files,
+        mut failures: Failures,
+        reads: &[Vec<FileIndices>],
+    ) -> Self {
         let yars = signature::parse_yars(
-            places,
+            files,
             reads
                 .iter()
                 .flatten()
@@ -166,7 +179,9 @@ impl<'a> Build<'a> {
             &mut failures,
         );
         Self {
-            places,
+            tree,
+            files,
+            file: 0,
             failures,
             yars,
             scopes: Vec::new(),
@@ -178,18 +193,23 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn add(&mut self, def: PatchDef, reads: Vec<FileIndices>) {
-        let location = locate(self.places.root, self.places.source, def.name.span.start);
+    fn places(&self) -> Places<'a> {
+        self.tree.places(self.file, self.files)
+    }
+
+    fn add(&mut self, leaf: Leaf, def: PatchDef, reads: Vec<FileIndices>) {
+        self.file = leaf.file;
+        let location = self.tree.locate(&leaf.at);
         let mut variants = Vec::with_capacity(def.variants.len());
         for (variant, files) in def.variants.into_iter().zip(reads) {
-            variants.push(self.variant(&def.name.value, variants.len(), variant, files));
+            variants.push(self.variant(&leaf.name, variants.len(), variant, files));
         }
         self.patches.push(Patch {
             location,
-            name: def.name.value,
+            name: leaf.name,
             description: def.description,
             variants,
-            public: true,
+            public: leaf.public,
         });
     }
 
@@ -215,7 +235,7 @@ impl<'a> Build<'a> {
                 let scope = self.scope_of(def.arch, area);
                 let ident = format!("p{}", self.sources[scope].len());
                 let source = signature::rule_source(
-                    self.places,
+                    self.places(),
                     &self.yars,
                     signature,
                     signature_file,
@@ -256,12 +276,12 @@ impl<'a> Build<'a> {
     ) -> Option<Vec<u8>> {
         let Spanned { value, span } = value?;
         self.expects
-            .push((self.patches.len(), variant, self.places.value(&span)));
+            .push((self.patches.len(), variant, self.places().value(&span)));
         Some(match value {
             Value::Inline(bytes) => bytes,
             Value::File(path) => {
                 let index = file.expect("expect files are read before the patches");
-                content::file_data(self.places, &mut self.failures, index, &path)
+                content::file_data(self.places(), &mut self.failures, index, &path)
             }
         })
     }
@@ -312,12 +332,12 @@ impl<'a> Build<'a> {
             Content::Data(Value::Inline(data)) => data,
             Content::Data(Value::File(path)) => {
                 let index = file.expect("data files are read before the patches");
-                content::file_data(self.places, &mut self.failures, index, &path)
+                content::file_data(self.places(), &mut self.failures, index, &path)
             }
             Content::Asm(value) => {
                 let arch = arch.expect("the parser requires `arch` with `asm`");
                 let stub = content::asm_stub(
-                    self.places,
+                    self.places(),
                     &mut self.failures,
                     self.patches.len(),
                     variant,
@@ -341,23 +361,33 @@ impl<'a> Build<'a> {
             );
         }
         for (index, (scope, sources)) in self.scopes.iter_mut().zip(&self.sources).enumerate() {
-            signature::compile_scope(index, scope, sources, self.places, &mut self.failures);
+            signature::compile_scope(
+                index,
+                scope,
+                sources,
+                self.tree,
+                self.files,
+                &mut self.failures,
+            );
         }
     }
 
-    fn finish(
-        self,
-        files: &Files,
-        composites: Vec<Composite>,
-    ) -> Result<PatchSet, Vec<Diagnostic>> {
-        let root = self.places.root;
+    fn finish(self, composites: Vec<Composite>) -> Result<PatchSet, Vec<Diagnostic>> {
         if !self.failures.is_empty() {
-            return Err(self.failures.finish(root, files));
+            return Err(self.failures.finish(self.tree, self.files));
         }
-        let files = std::iter::once(root)
-            .chain(files.paths().filter(|path| *path != root))
-            .map(Path::to_path_buf)
+        let mut files: Vec<PathBuf> = self
+            .tree
+            .files
+            .iter()
+            .map(|file| file.path.clone())
             .collect();
+        for path in self.files.paths() {
+            if !files.iter().any(|file| file == path) {
+                files.push(path.to_path_buf());
+            }
+        }
+        files.extend(self.tree.dirs.iter().cloned());
         Ok(PatchSet {
             patches: self.patches,
             composites,

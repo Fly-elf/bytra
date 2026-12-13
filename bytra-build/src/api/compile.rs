@@ -1,12 +1,13 @@
 //! The `compile` flow.
 //!
-//! `compile` loads the patch set: the config is parsed, the files its values name are read, then
-//! each scope's rules are compiled, and every diagnostic is collected. Any diagnostic makes it
+//! `compile` loads the patch set: the patch file and the files it includes are parsed, names are
+//! resolved per file, the files the patches name are read, then each scope's rules are compiled,
+//! and every diagnostic is collected. Any diagnostic makes it
 //! return an error before generating or writing anything. Otherwise it generates the module, which
 //! validates the patch names (invalid or colliding) only now; a name error also returns before
 //! anything is written. Otherwise it writes the module, with the compiled rules, under
-//! `$OUT_DIR/bytra/`, and asks cargo to rerun the build script when the patch file or any file it
-//! read changes. On failure only the patch file is printed: cargo reruns a failed build script
+//! `$OUT_DIR/bytra/`, and asks cargo to rerun the build script when a patch file, any file it
+//! read or any folder it includes changes. On failure only the patch file is printed: cargo reruns a failed build script
 //! anyway.
 
 use std::{
@@ -22,12 +23,15 @@ use crate::diagnostic::{Diagnostic, Location};
 use crate::error::Error;
 use crate::patch::{self, PatchSet};
 
-/// Compiles the patch file at `path` into the module `bytra`'s [`include_patches!`] includes.
+/// Compiles the patch file at `path`, and the files it includes, into the module `bytra`'s
+/// [`include_patches!`] includes.
 ///
 /// Call it from the build script: a relative `path` is resolved from the package root, where
-/// cargo runs build scripts. The files the patches name are read now, relative to the patch file
-/// (see [Files](crate#files)). The generated module and the compiled signatures go to `OUT_DIR`,
-/// and cargo is told to rerun the build script when the patch file, or any file it names, changes.
+/// cargo runs build scripts. The patch file may split its patches across more files with `include`
+/// (see [Several patch files](crate#several-patch-files)); pass only the root. The files the
+/// patches name are read now, relative to the patch file (see [Files](crate#files)). The generated
+/// module and the compiled signatures go to `OUT_DIR`, and cargo is told to rerun the build script
+/// when a patch file, any file it names, or an included folder (a file added or removed) changes.
 /// On error nothing is written. The patch file format is described in the
 /// [crate documentation](crate).
 ///
@@ -43,7 +47,11 @@ use crate::patch::{self, PatchSet};
 /// Returns an [`Error`] listing every problem found, each at its file, line and column when it
 /// has one:
 ///
-/// - the patch file cannot be read, is not valid TOML, or has an unknown key or an invalid value;
+/// - the patch file, or a file it includes, cannot be read, is not valid TOML, or has an unknown
+///   key or an invalid value;
+/// - an `include` names a missing file or a folder without a `.toml` file, the files include each
+///   other in a circle, two patches seen by one file share a name, or a rename or a composite entry
+///   `file.toml::patch` names no patch; see [Errors](crate#errors);
 /// - a file a patch names cannot be read, is empty (`data`), or is not UTF-8 (`.yar`, `.s`);
 /// - a signature is not a valid YARA pattern, or a rule breaks the [limits on rules](crate#rules):
 ///   a syntax error, `import` or `include`, not exactly one pattern, `global` or `private`, a

@@ -195,7 +195,6 @@ pub(crate) enum CompositeError {
     Cycle(Vec<String>),
 }
 
-#[expect(dead_code, reason = "skeleton")]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum LinkError {
     #[error("cannot read `{}`: {reason}", .path.display())]
@@ -206,16 +205,15 @@ pub(crate) enum LinkError {
     Cycle(Vec<PathBuf>),
     #[error(
         "patch `{name}` is in `{}` and `{}`; import one under another name: \
-         {{ new_name = \"{}::{name}\" }}",
+         {{ new_name = \"{hint}\" }}",
         .first.display(),
-        .second.display(),
-        .rename.display()
+        .second.display()
     )]
     Clash {
         name: String,
         first: PathBuf,
         second: PathBuf,
-        rename: PathBuf,
+        hint: String,
     },
     #[error("patch `{name}` of `{}` is renamed twice: `{first}` and `{second}`", .file.display())]
     RenamedTwice {
@@ -241,10 +239,11 @@ pub(crate) enum LinkError {
     },
 }
 
-#[expect(dead_code, reason = "skeleton")]
-#[expect(unused_variables, reason = "skeleton")]
 fn paths(list: &[PathBuf]) -> String {
-    todo!()
+    list.iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

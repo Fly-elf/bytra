@@ -45,6 +45,9 @@ impl Report {
 #[non_exhaustive]
 pub struct Entry {
     /// The patch's name, as written in the patch file.
+    ///
+    /// A patch that no constant names, only a composite through `"file.toml::patch"`, appears as
+    /// `file.toml::patch`.
     pub patch: &'static str,
     /// The slice's architecture.
     pub arch: Arch,

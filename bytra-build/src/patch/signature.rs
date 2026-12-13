@@ -2,7 +2,9 @@ use std::{collections::HashMap, ops::Range};
 
 use super::Scope;
 use super::failures::{Failures, at};
-use super::place::Places;
+use super::files::Files;
+use super::place::{Places, locate};
+use super::tree::Tree;
 use crate::config::Signature;
 use crate::diagnostic::Location;
 use crate::error::CutError;
@@ -13,6 +15,7 @@ pub(super) type Yars<'a> = HashMap<usize, Option<YarFile<'a>>>;
 
 pub(super) struct RuleSource {
     ident: String,
+    toml: usize,
     span: Range<usize>,
     kind: RuleKind,
 }
@@ -43,26 +46,26 @@ impl RuleSource {
 }
 
 pub(super) fn parse_yars<'a>(
-    places: Places<'a>,
+    files: &'a Files,
     indices: impl Iterator<Item = usize>,
     failures: &mut Failures,
 ) -> Yars<'a> {
     let mut yars = Yars::new();
     for index in indices {
         yars.entry(index)
-            .or_insert_with(|| parse_yar(places, index, failures));
+            .or_insert_with(|| parse_yar(files, index, failures));
     }
     yars
 }
 
-fn parse_yar<'a>(places: Places<'a>, index: usize, failures: &mut Failures) -> Option<YarFile<'a>> {
-    let text = places.files.text(index).ok()?;
+fn parse_yar<'a>(files: &'a Files, index: usize, failures: &mut Failures) -> Option<YarFile<'a>> {
+    let text = files.text(index).ok()?;
     match YarFile::parse(text) {
         Ok(yar) => Some(yar),
         Err(errors) => {
             failures.extend(errors.iter().map(|error| {
                 let offset = error.span.as_ref().map_or(0, |span| span.start);
-                at(places.in_file(index, offset), error.to_string())
+                at(locate(files.path(index), text, offset), error.to_string())
             }));
             None
         }
@@ -94,6 +97,7 @@ pub(super) fn rule_source(
     match signature {
         Signature::Pattern(pattern) => Some(RuleSource {
             ident,
+            toml: places.file,
             span: pattern.span,
             kind: RuleKind::Pattern(pattern.value),
         }),
@@ -106,6 +110,7 @@ pub(super) fn rule_source(
             match cut {
                 Ok(rule) => Some(RuleSource {
                     ident,
+                    toml: places.file,
                     span: text.span,
                     kind: RuleKind::Cut {
                         rule,
@@ -132,6 +137,7 @@ pub(super) fn rule_source(
             match yar.cut(rule.as_deref(), &ident) {
                 Ok(cut) => Some(RuleSource {
                     ident,
+                    toml: places.file,
                     span: path.span,
                     kind: RuleKind::Cut {
                         rule: cut,
@@ -153,7 +159,8 @@ pub(super) fn compile_scope(
     index: usize,
     scope: &mut Scope,
     sources: &[RuleSource],
-    places: Places<'_>,
+    tree: &Tree,
+    files: &Files,
     failures: &mut Failures,
 ) {
     let rules: Vec<_> = sources
@@ -172,7 +179,8 @@ pub(super) fn compile_scope(
             scope.rules = blob;
         }
         Err(errors) => failures.extend(errors.iter().map(|error| {
-            let location = sources[error.rule].location(places, error.offset);
+            let source = &sources[error.rule];
+            let location = source.location(tree.places(source.toml, files), error.offset);
             at(location, error.to_string())
         })),
     }

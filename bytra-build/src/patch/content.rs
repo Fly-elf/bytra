@@ -4,13 +4,16 @@ use log::{debug, trace};
 
 use super::Patch;
 use super::failures::{Failures, at};
+use super::files::Files;
 use super::place::Places;
+use super::tree::Tree;
 use crate::asm::{self, Isa};
 use crate::config::{Arch, Spanned, Value};
 use crate::diagnostic::{Diagnostic, Location};
 use crate::error::{AsmError, AsmErrorKind};
 
 pub(super) struct AsmStub {
+    toml: usize,
     patch: usize,
     variant: usize,
     isa: Isa,
@@ -69,6 +72,7 @@ pub(super) fn asm_stub(
         }
     };
     Some(AsmStub {
+        toml: places.file,
         patch,
         variant,
         isa: isa_of(arch),
@@ -79,7 +83,8 @@ pub(super) fn asm_stub(
 }
 
 pub(super) fn assemble(
-    places: Places<'_>,
+    tree: &Tree,
+    files: &Files,
     stubs: &[AsmStub],
     patches: &mut [Patch],
     failures: &mut Failures,
@@ -90,7 +95,7 @@ pub(super) fn assemble(
     let llc = match asm::llc_path() {
         Ok(llc) => llc,
         Err(error) => {
-            failures.push(place_error(places, &error, &stubs[0], patches));
+            failures.push(place_error(tree, files, &error, &stubs[0], patches));
             return;
         }
     };
@@ -121,10 +126,10 @@ pub(super) fn assemble(
                 for error in &errors {
                     match error.stub {
                         Some(index) => {
-                            failures.push(place_error(places, error, group[index], patches))
+                            failures.push(place_error(tree, files, error, group[index], patches))
                         }
                         None => {
-                            failures.push(place_error(places, error, &stubs[0], patches));
+                            failures.push(place_error(tree, files, error, &stubs[0], patches));
                             return;
                         }
                     }
@@ -135,11 +140,13 @@ pub(super) fn assemble(
 }
 
 fn place_error(
-    places: Places<'_>,
+    tree: &Tree,
+    files: &Files,
     error: &AsmError,
     stub: &AsmStub,
     patches: &[Patch],
 ) -> Diagnostic {
+    let places = tree.places(stub.toml, files);
     let location = match (&error.kind, stub.file) {
         (AsmErrorKind::Syntax { line, column, .. }, Some(index)) => Location {
             path: places.files.path(index).to_path_buf(),
