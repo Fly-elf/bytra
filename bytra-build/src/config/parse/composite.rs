@@ -1,6 +1,6 @@
 use toml::de::{DeTable, DeValue};
 
-use super::{error_at, in_file_order, string, wrong_type};
+use super::{error_at, in_file_order, include::qualified, string, wrong_type};
 use crate::{
     config::{CompositeDef, Reference, Spanned as Located},
     error::{ConfigError, ConfigErrorKind},
@@ -60,11 +60,17 @@ fn children_of(
             errors.push(wrong_type(span, "patches", EXPECTED));
             continue;
         };
-        if text.contains("::") {
-            errors.push(error_at(span, ConfigErrorKind::ChildPathUnsupported));
-            continue;
-        }
-        let reference = Reference::Local(text.to_owned());
+        let reference = if text.contains("::") {
+            match qualified(text, span.clone()) {
+                Ok(qualified) => Reference::Qualified(qualified),
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            }
+        } else {
+            Reference::Local(text.to_owned())
+        };
         if children.iter().any(|child| child.value == reference) {
             errors.push(error_at(span, ConfigErrorKind::ChildTwice(text.to_owned())));
         } else {

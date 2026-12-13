@@ -4604,18 +4604,13 @@ fn load_reports_a_config_error_of_a_composite_at_its_place() {
 }
 
 #[test]
-fn load_reports_a_repeated_entry_and_a_path_entry_at_the_entry() {
-    let src = "[c]\npatches = [\"a\", \"a\", \"f.toml::b\"]\n";
+fn load_reports_a_repeated_entry_at_the_later_one() {
+    let src = "[c]\npatches = [\"a\", \"a\"]\n";
     let (fx, diagnostics) = load_err(src);
 
-    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].message, "`patches` lists `a` twice");
     assert_located(&diagnostics[0], &fx.root, 2, &[17, 18]);
-    assert_eq!(
-        diagnostics[1].message,
-        "patches from other files (`file.toml::patch`) are not supported yet"
-    );
-    assert_located(&diagnostics[1], &fx.root, 2, &[22, 23]);
 }
 
 #[test]

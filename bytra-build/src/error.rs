@@ -73,8 +73,6 @@ pub(crate) enum ConfigErrorKind {
     UnknownArch(String),
     #[error("`{0}` is a setting, not a patch name")]
     ReservedName(String),
-    #[error("`include` is not supported yet")]
-    IncludeUnsupported,
     #[error("`{key}` takes no `{kind}` table: use {expected}")]
     UnknownValueKind {
         key: &'static str,
@@ -113,12 +111,8 @@ pub(crate) enum ConfigErrorKind {
     CompositeKey(String),
     #[error("`patches` lists `{0}` twice")]
     ChildTwice(String),
-    #[error("patches from other files (`file.toml::patch`) are not supported yet")]
-    ChildPathUnsupported,
-    #[expect(dead_code, reason = "skeleton")]
     #[error("a rename takes `file.toml::patch`, got `{0}`")]
     RenameTarget(String),
-    #[expect(dead_code, reason = "skeleton")]
     #[error("`{0}` needs both a file and a patch name: `file.toml::patch`")]
     BadReference(String),
 }
