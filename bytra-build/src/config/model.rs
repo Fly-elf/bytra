@@ -28,7 +28,6 @@ pub(crate) struct CompositeDef {
     pub(crate) children: Vec<Spanned<Reference>>,
 }
 
-#[expect(dead_code, reason = "skeleton")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Include {
     Path(Spanned<PathBuf>),
@@ -41,7 +40,6 @@ pub(crate) enum Include {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reference {
     Local(String),
-    #[expect(dead_code, reason = "skeleton")]
     Qualified(Qualified),
 }
 

@@ -771,8 +771,8 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, CompositeDef, Config, Content, Include, Locator, Matches, PatchDef, Place,
-        Qualified, Reference, Settings, Signature, Spanned, Value, VariantDef,
+        Arch, CompositeDef, Config, Content, Include, Locator, Matches, PatchDef, Place, Qualified,
+        Reference, Settings, Signature, Spanned, Value, VariantDef,
     };
     pub(crate) use parse::parse;
 }
