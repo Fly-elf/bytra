@@ -6520,3 +6520,296 @@ fn load_lists_an_included_dir_with_its_files() {
         assert!(files.contains(&expected), "{expected:?} not in {files:?}");
     }
 }
+
+#[test]
+fn load_lists_an_alias_reached_under_two_names_once_under_the_first() {
+    let root = format!(
+        "{}{}",
+        include(&["a.toml", "x.toml"]),
+        composite("c", &["p"])
+    );
+    let (_fx, set) = tree_ok(
+        &root,
+        &[
+            ("a.toml", "include = [{ n = \"x.toml::p\" }]\n"),
+            ("x.toml", &leaf("p")),
+        ],
+    );
+
+    assert_eq!(patch_names(&set), ["n"]);
+    assert_eq!(leaves_of(&set, "c"), ["n"]);
+}
+
+#[test]
+fn load_reports_a_composite_renamed_twice_in_one_file() {
+    let root = "include = [\n    { a = \"x.toml::g\" },\n    { b = \"x.toml::g\" },\n]\n";
+    let x = file(&[leaf("p"), composite("g", &["p"])]);
+    let (fx, diagnostics) = tree_err(root, &[("x.toml", &x)]);
+
+    let found = only(&diagnostics);
+    assert_eq!(
+        found.message,
+        "patch `g` of `x.toml` is renamed twice: `a` and `b`"
+    );
+    assert_exactly_at(found, &fx, FILE_NAME, root, "b =");
+}
+
+#[test]
+fn load_reports_a_base_conflict_once_however_many_files_bring_other_bases() {
+    let y1 = format!("data = \"two\"\n{}", include(&["../x.toml"]));
+    let y2 = format!("data = \"three\"\n{}", include(&["../x.toml"]));
+    let (fx, diagnostics) = tree_err(
+        &format!(
+            "data = \"one\"\n{}",
+            include(&["x.toml", "y1/y.toml", "y2/y.toml"])
+        ),
+        &[
+            ("x.toml", &patch_using("data", "\"@f\"")),
+            ("y1/y.toml", &y1),
+            ("y2/y.toml", &y2),
+        ],
+    );
+
+    let found = only(&diagnostics);
+    assert_eq!(
+        found.message,
+        base_conflict("x.toml", "data", "patches.toml", "y1/y.toml")
+    );
+    assert_in(found, &fx, "y1/y.toml", &y1, "\"../x.toml\"");
+}
+
+#[test]
+fn load_reports_a_base_conflict_for_each_setting() {
+    let y = format!("rules = \"r2\"\ndata = \"d2\"\n{}", include(&["../x.toml"]));
+    let (_fx, diagnostics) = tree_err(
+        &format!(
+            "rules = \"r1\"\ndata = \"d1\"\n{}",
+            include(&["x.toml", "sub/y.toml"])
+        ),
+        &[
+            ("x.toml", "[p]\nsignature = \"@f.yar\"\ndata = \"@f.bin\"\n"),
+            ("sub/y.toml", &y),
+        ],
+    );
+
+    assert_eq!(
+        sorted(diagnostics.iter().map(|d| d.message.clone()).collect()),
+        sorted(vec![
+            base_conflict("x.toml", "data", "patches.toml", "sub/y.toml"),
+            base_conflict("x.toml", "rules", "patches.toml", "sub/y.toml"),
+        ])
+    );
+}
+
+#[test]
+fn load_scans_a_dir_holding_a_symlink_to_itself_once() {
+    let fx = tree_in(
+        FILE_NAME,
+        &include(&["patches"]),
+        &[("patches/a.toml", &leaf("a"))],
+    );
+    std::os::unix::fs::symlink(".", path_of(&fx, "patches/loop")).expect("symlink");
+
+    let set = PatchSet::load(&fx.root).unwrap_or_else(|d| panic!("{d:?}"));
+
+    assert_eq!(patch_names(&set), ["a"]);
+}
+
+#[test]
+fn load_scans_a_dir_linked_twice_inside_an_included_dir_once() {
+    let fx = tree_in(
+        FILE_NAME,
+        &include(&["patches"]),
+        &[
+            ("patches/a.toml", &leaf("a")),
+            ("shared/s.toml", &leaf("s")),
+        ],
+    );
+    for link in ["patches/l1", "patches/l2"] {
+        std::os::unix::fs::symlink("../shared", path_of(&fx, link)).expect("symlink");
+    }
+
+    let set = PatchSet::load(&fx.root).unwrap_or_else(|d| panic!("{d:?}"));
+
+    assert_eq!(patch_names(&set), ["a", "s"]);
+}
+
+#[test]
+fn load_lists_a_dir_included_by_two_files_once() {
+    let (fx, set) = tree_ok(
+        &include(&["sub", "a.toml"]),
+        &[
+            ("a.toml", &include(&["./sub/"])),
+            ("sub/b.toml", &leaf("b")),
+        ],
+    );
+
+    let sub = path_of(&fx, "sub");
+    assert_eq!(
+        set.files().iter().filter(|path| **path == sub).count(),
+        1,
+        "{:?}",
+        set.files()
+    );
+}
+
+#[test]
+fn load_reports_an_included_file_that_is_not_utf8_as_unreadable() {
+    let root = include(&["a.toml"]);
+    let fx = tree_in(FILE_NAME, &root, &[]);
+    put(&fx, "a.toml", &NOT_UTF8);
+
+    let Err(diagnostics) = PatchSet::load(&fx.root) else {
+        panic!("expected a read error");
+    };
+
+    let found = only(&diagnostics);
+    assert!(
+        found.message.starts_with("cannot read `a.toml`: "),
+        "{}",
+        found.message
+    );
+    assert_in(found, &fx, FILE_NAME, &root, "\"a.toml\"");
+}
+
+#[test]
+fn load_reports_an_unreadable_dir_below_an_included_dir() {
+    let root = include(&["patches"]);
+    let fx = tree_in(FILE_NAME, &root, &[("patches/a.toml", &leaf("a"))]);
+    let locked = path_of(&fx, "patches/locked");
+    fs::create_dir(&locked).expect("create the dir");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock the dir");
+    if fs::read_dir(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+        println!("skipped: this user reads a dir without permissions (root?)");
+        return;
+    }
+
+    let result = PatchSet::load(&fx.root);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock the dir");
+
+    let Err(diagnostics) = result else {
+        panic!("expected a read error");
+    };
+    let found = only(&diagnostics);
+    assert!(
+        found.message.starts_with("cannot read `patches/locked`: "),
+        "{}",
+        found.message
+    );
+    assert_in(found, &fx, FILE_NAME, &root, "\"patches\"");
+}
+
+/// Runs `body` in a fresh copy of this test binary whose working dir is a temp dir `setup`
+/// filled, so the root can be given as a relative path, as a build script gives it.
+fn in_temp_cwd(test: &str, setup: impl FnOnce(&Path), body: impl FnOnce()) {
+    if std::env::var_os(ISOLATED).is_some() {
+        body();
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("temp dir");
+    setup(tmp.path());
+    let module = module_path!().split_once("::").expect("crate prefix").1;
+    let output = Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", &format!("{module}::{test}"), "--test-threads=1"])
+        .env(ISOLATED, "1")
+        .current_dir(tmp.path())
+        .output()
+        .expect("spawn the test binary");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "test in a temp dir failed\n--- stdout\n{stdout}\n--- stderr\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn write_in(dir: &Path, files: &[(&str, &str)]) {
+    for (rel, src) in files {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create the dir");
+        fs::write(path, src).expect("write the file");
+    }
+}
+
+#[test]
+fn load_reads_a_tree_from_a_relative_root() {
+    in_temp_cwd(
+        "load_reads_a_tree_from_a_relative_root",
+        |dir| {
+            write_in(
+                dir,
+                &[
+                    (FILE_NAME, &include(&["", "sub"])),
+                    ("a.toml", &leaf("a")),
+                    ("sub/b.toml", &leaf("b")),
+                ],
+            );
+        },
+        || {
+            let set = PatchSet::load(Path::new(FILE_NAME)).unwrap_or_else(|d| panic!("{d:?}"));
+
+            assert_eq!(patch_names(&set), ["a", "b"]);
+            let mut files = set.files().to_vec();
+            assert_eq!(files.remove(0), Path::new(FILE_NAME));
+            assert_eq!(
+                sorted(files),
+                sorted(
+                    [".", "a.toml", "sub", "sub/b.toml"]
+                        .map(PathBuf::from)
+                        .to_vec()
+                )
+            );
+        },
+    );
+}
+
+#[test]
+fn load_places_diagnostics_of_a_relative_root_tree_at_relative_paths() {
+    in_temp_cwd(
+        "load_places_diagnostics_of_a_relative_root_tree_at_relative_paths",
+        |dir| {
+            write_in(
+                dir,
+                &[
+                    (FILE_NAME, &include(&["a.toml"])),
+                    ("a.toml", &include(&["patches.toml"])),
+                ],
+            );
+        },
+        || {
+            let Err(diagnostics) = PatchSet::load(Path::new("./patches.toml")) else {
+                panic!("expected a cycle");
+            };
+
+            let found = only(&diagnostics);
+            assert_eq!(
+                found.message,
+                "includes form a cycle: patches.toml → a.toml → patches.toml"
+            );
+            let place = found.location.as_ref().expect("a location");
+            assert_eq!(place.path, Path::new("a.toml"));
+        },
+    );
+}
+
+#[test]
+fn load_names_private_leaves_of_a_relative_root_relative_to_its_dir() {
+    in_temp_cwd(
+        "load_names_private_leaves_of_a_relative_root_relative_to_its_dir",
+        |dir| {
+            write_in(
+                dir,
+                &[
+                    (FILE_NAME, &composite("c", &["sub/x.toml::p"])),
+                    ("sub/x.toml", &leaf("p")),
+                ],
+            );
+        },
+        || {
+            let set = PatchSet::load(Path::new(FILE_NAME)).unwrap_or_else(|d| panic!("{d:?}"));
+
+            assert_eq!(patch_names(&set), ["sub/x.toml::p"]);
+        },
+    );
+}
