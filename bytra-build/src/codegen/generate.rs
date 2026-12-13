@@ -180,16 +180,16 @@ fn area(area: &Area) -> TokenStream {
     }
 }
 
+fn doc(description: Option<&str>) -> Option<TokenStream> {
+    description.map(|d| {
+        let text = format!(" {d}");
+        quote!(#[doc = #text])
+    })
+}
+
 fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
     let name = &patch.name;
-    let doc = patch
-        .description
-        .as_ref()
-        .filter(|_| patch.public)
-        .map(|d| {
-            let text = format!(" {d}");
-            quote!(#[doc = #text])
-        });
+    let doc = doc(patch.description.as_deref().filter(|_| patch.public));
     let vis = patch.public.then(|| quote!(pub));
     let variants = patch.variants.iter().map(variant);
     quote! {
@@ -204,10 +204,7 @@ fn patch_item(patch: &Patch, ident: &Ident) -> TokenStream {
 
 fn composite_item(composite: &Composite, ident: &Ident, leaves: &[&Ident]) -> TokenStream {
     let name = &composite.name;
-    let doc = composite.description.as_ref().map(|d| {
-        let text = format!(" {d}");
-        quote!(#[doc = #text])
-    });
+    let doc = doc(composite.description.as_deref());
     quote! {
         #doc
         #[allow(dead_code)]
