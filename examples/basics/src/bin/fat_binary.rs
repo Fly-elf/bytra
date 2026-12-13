@@ -2,18 +2,11 @@
 
 use std::{fs, path::Path, process::Command};
 
-use bytra::{Patch, Patcher};
+use bytra::Patcher;
 
 mod patches {
     bytra::include_patches!();
 }
-
-const ALL: [&Patch; 4] = [
-    patches::MORE_RETRIES,
-    patches::NO_UPDATE_CHECK,
-    patches::GREETING,
-    patches::LEGACY_BANNER,
-];
 
 fn main() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -21,7 +14,7 @@ fn main() -> anyhow::Result<()> {
     fs::copy(concat!(env!("OUT_DIR"), "/demo"), &app)?;
 
     // A patch runs on every slice it has a variant for; the report has one entry per patch and slice.
-    let report = Patcher::target(&app).apply(ALL)?;
+    let report = Patcher::target(&app).apply(patches::EVERYDAY)?;
     for entry in report.entries() {
         println!(
             "{:<24} {:<8} {:?}",

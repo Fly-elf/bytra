@@ -9,8 +9,8 @@ use std::{
 
 use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
 use patches::{
-    CLIENT_LIMIT, GREETING, LEGACY_BANNER, MORE_RETRIES, NO_UPDATE_CHECK, PROTOCOL_MAGIC,
-    RELEASE_BANNER, TRIAL_DAYS, UPDATE_CHECK_ARM64_ONLY, UPDATE_SERVER,
+    CLIENT_LIMIT, EVERYDAY, EVERYDAY_ARM64, GREETING, LEGACY_BANNER, MORE_RETRIES, NO_UPDATE_CHECK,
+    PROTOCOL_MAGIC, RELEASE_BANNER, TRIAL_DAYS, UPDATE_CHECK_ARM64_ONLY, UPDATE_SERVER,
 };
 use tempfile::TempDir;
 
@@ -134,7 +134,7 @@ fn the_fat_demo_takes_every_showcase_patch_in_each_slice() {
     assert_runs(&demo.path, "x86_64", ORIGINAL_OUTPUT);
 
     let report = Patcher::target(&demo.path)
-        .apply([MORE_RETRIES, NO_UPDATE_CHECK, GREETING, LEGACY_BANNER])
+        .apply(EVERYDAY)
         .expect("apply the showcase patches");
 
     assert_eq!(
@@ -283,6 +283,56 @@ fn the_x86_64_demo_takes_its_own_patches_and_the_shared_ones() {
     );
 
     resign(&demo.path);
+    assert_runs(&demo.path, "x86_64", PATCHED_OUTPUT);
+}
+
+#[test]
+fn a_composite_skips_the_arm64_only_child_on_a_thin_x86_64_demo() {
+    let demo = Demo::copy("demo_x86_64");
+
+    let report = Patcher::target(&demo.path)
+        .apply(EVERYDAY_ARM64)
+        .expect("apply the composite");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("more-retries", Arch::X86_64, applied()),
+            ("no-update-check", Arch::X86_64, applied()),
+            ("greeting", Arch::X86_64, applied()),
+            ("legacy-banner", Arch::X86_64, Status::Skipped),
+        ]
+    );
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "x86_64", PATCHED_OUTPUT);
+}
+
+#[test]
+fn a_composite_applies_the_arm64_only_child_in_the_arm64_slice_of_a_fat_demo() {
+    let demo = Demo::copy("demo");
+
+    let report = Patcher::target(&demo.path)
+        .apply(EVERYDAY_ARM64)
+        .expect("apply the composite");
+
+    assert_eq!(
+        entries(&report),
+        [
+            ("more-retries", Arch::X86_64, applied()),
+            ("more-retries", Arch::Arm64, applied()),
+            ("no-update-check", Arch::X86_64, applied()),
+            ("no-update-check", Arch::Arm64, applied()),
+            ("greeting", Arch::X86_64, applied()),
+            ("greeting", Arch::Arm64, applied()),
+            ("legacy-banner", Arch::X86_64, Status::Skipped),
+            ("legacy-banner", Arch::Arm64, Status::Skipped),
+            ("update-check-arm64-only", Arch::Arm64, applied()),
+        ]
+    );
+
+    resign(&demo.path);
+    assert_runs(&demo.path, "arm64", PATCHED_OUTPUT);
     assert_runs(&demo.path, "x86_64", PATCHED_OUTPUT);
 }
 

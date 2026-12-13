@@ -118,3 +118,16 @@ data = { u32 = 64 }
 [client_limit.arm64]
 
 [client_limit.x86_64]
+
+# A table with `patches` is a composite: one constant for several patches of this file, applied together.
+# It holds only `description` and `patches`. The children stay usable alone, and a composite may list
+# composites.
+[everyday]
+description = "The patches most builds want."
+patches = ["more-retries", "no-update-check", "greeting", "legacy-banner"]
+
+# `update-check-arm64-only` has no recipe for x86_64: inside a composite a child for an arch the target
+# lacks is skipped, while passed alone it fails with `NotApplicable`.
+[everyday-arm64]
+description = "Everyday patches, plus the arm64-only update check."
+patches = ["everyday", "update-check-arm64-only"]
