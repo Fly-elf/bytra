@@ -375,7 +375,7 @@ fn a_table_that_is_no_arch_is_reported_at_its_key() {
 
     assert_eq!(
         error_of(config),
-        "patches.toml:5:5: `arm32` is not an arch variant: use `arm64`, `x86_64`, `arm64e`, `\"arm64e.x1\"` or `x86_64h`"
+        "patches.toml:5:4: `arm32` is not an arch variant: use `arm64`, `x86_64`, `arm64e`, `\"arm64e.x1\"` or `x86_64h`"
     );
 }
 
@@ -435,7 +435,7 @@ fn a_variant_missing_a_key_is_reported_at_its_table_with_its_arch() {
 
     assert_eq!(
         error_of(config),
-        "patches.toml:7:5: missing `signature` or `address` (variant `x86_64`)"
+        "patches.toml:7:4: missing `signature` or `address` (variant `x86_64`)"
     );
 }
 
@@ -445,8 +445,8 @@ fn every_incomplete_variant_is_reported_in_file_order() {
 
     assert_eq!(
         error_of(config),
-        "patches.toml:3:5: missing `signature` or `address` (variant `arm64`)\n\
-         patches.toml:6:5: missing `data` or `asm` (variant `x86_64`)"
+        "patches.toml:3:4: missing `signature` or `address` (variant `arm64`)\n\
+         patches.toml:6:4: missing `data` or `asm` (variant `x86_64`)"
     );
 }
 
