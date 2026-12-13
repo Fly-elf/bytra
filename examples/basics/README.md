@@ -13,7 +13,7 @@ cargo run -q --manifest-path examples/basics/Cargo.toml --bin basic
 | `out_file` | Write the result to another file with `.out(path)`; the original stays untouched. |
 | `asm` | Patches written as assembly with `asm`, assembled at build time; needs `llvm-tools` (below). |
 | `typed_values` | Typed values (`{ text }`, `{ u32 }`), a rule picked from a `.yar` file and data read from a file. |
-| `fat_binary` | Per-slice `Report` of a fat binary, then run both the arm64 and the x86_64 slice. |
+| `fat_binary` | Per-slice `Report` of a fat binary (one patch, one entry per arch variant), then run both the arm64 and the x86_64 slice. |
 | `address` | Patch a value at a fixed virtual address with `address`, check its bytes with `expect`, and re-apply to get `AlreadyApplied`. |
 | `errors` | Handle `Error::Patches`, `Error::Format` and `Error::Io`. |
 

@@ -8,7 +8,7 @@ mod patches {
     bytra::include_patches!();
 }
 
-const ALL: [&Patch; 2] = [patches::CLIENT_LIMIT_ARM64, patches::CLIENT_LIMIT_X86_64];
+const ALL: [&Patch; 1] = [patches::CLIENT_LIMIT];
 
 fn main() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
