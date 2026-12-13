@@ -1,0 +1,26 @@
+# Included by patches.toml: both patches come in under their own names, TIMEOUT and KEEPALIVE.
+
+[timeout]
+description = "Raise the connect timeout from 30 to 60 seconds."
+
+[timeout.arm64]
+signature = "C0 03 80 52 C0 03 5F D6"    # mov w0, #30 ; ret
+data = "80 07 80 52"                      # mov w0, #60
+
+[timeout.x86_64]
+signature = "B8 1E 00 00 00 C3"          # mov eax, 30 ; ret
+offset = 1
+data = "3C"                               # mov eax, 60
+
+# Raise the keepalive interval from 15 to 45.
+[keepalive]
+description = "Raise the keepalive interval from 15 to 45 seconds."
+
+[keepalive.arm64]
+signature = "E0 01 80 52 C0 03 5F D6"    # mov w0, #15 ; ret
+data = "A0 05 80 52"                      # mov w0, #45
+
+[keepalive.x86_64]
+signature = "B8 0F 00 00 00 C3"          # mov eax, 15 ; ret
+offset = 1
+data = "2D"                               # mov eax, 45

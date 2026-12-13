@@ -1,0 +1,7 @@
+# A file in a subfolder of `patches`, found the same way. It sets no `rules` or `data`, so `@` files are
+# read from the folders patches.toml sets (`rules/` and `data/`), not from beside this file.
+
+[banner]
+description = "Rename the welcome banner."
+signature = "@banner.yar::banner"
+data = "@banner.txt"
