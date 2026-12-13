@@ -10,7 +10,7 @@ use super::place::Places;
 use super::signature::{self, RuleSource, Yars};
 use super::tree::{self, Tree};
 use super::{Composite, Locator, Patch, Scope, Variant};
-use crate::config::{self, Arch, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef};
+use crate::config::{self, Arch, Content, PatchDef, Place, Spanned, Value, VariantDef};
 use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
@@ -140,26 +140,15 @@ fn read_variant(
     data_dir: &std::path::Path,
     def: &VariantDef,
 ) -> FileIndices {
-    let signature = match &def.locator {
-        config::Locator::Signature {
-            signature: Signature::File { path, .. },
-            ..
-        } => Some(files.read(&rules_dir.join(&path.value))),
-        config::Locator::Signature { .. } | config::Locator::Address(_) => None,
-    };
-    let content = match &def.content {
-        Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
-            Some(files.read(&data_dir.join(&path.value)))
-        }
-        Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
-    };
-    let expect = match &def.expect {
-        Some(Spanned {
-            value: Value::File(path),
-            ..
-        }) => Some(files.read(&data_dir.join(&path.value))),
-        Some(_) | None => None,
-    };
+    let signature = def
+        .rules_file()
+        .map(|path| files.read(&rules_dir.join(&path.value)));
+    let content = def
+        .content_file()
+        .map(|path| files.read(&data_dir.join(&path.value)));
+    let expect = def
+        .expect_file()
+        .map(|path| files.read(&data_dir.join(&path.value)));
     (signature, content, expect)
 }
 

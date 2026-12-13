@@ -9,9 +9,7 @@ use log::debug;
 
 use super::files::Files;
 use super::place::{Places, locate};
-use crate::config::{
-    self, Config, Content, Include, Locator, Reference, Settings, Signature, Spanned, Value,
-};
+use crate::config::{self, Config, Include, Reference, Spanned};
 use crate::diagnostic::{Diagnostic, Location};
 use crate::error::LinkError;
 
@@ -132,12 +130,7 @@ impl Loader {
                     self.diagnostics
                         .push((index, Diagnostic::at(location, error.to_string())));
                 }
-                Config {
-                    settings: Settings::default(),
-                    patches: Vec::new(),
-                    composites: Vec::new(),
-                    includes: Vec::new(),
-                }
+                Config::default()
             }
         };
         let dir = parent(&path);
@@ -412,25 +405,8 @@ fn uses(config: &Config, setting: Setting) -> bool {
         .iter()
         .flat_map(|patch| &patch.variants)
         .any(|variant| match setting {
-            Setting::Rules => matches!(
-                variant.locator,
-                Locator::Signature {
-                    signature: Signature::File { .. },
-                    ..
-                }
-            ),
-            Setting::Data => {
-                matches!(
-                    variant.content,
-                    Content::Data(Value::File(_)) | Content::Asm(Value::File(_))
-                ) || matches!(
-                    variant.expect,
-                    Some(Spanned {
-                        value: Value::File(_),
-                        ..
-                    })
-                )
-            }
+            Setting::Rules => variant.rules_file().is_some(),
+            Setting::Data => variant.data_files().next().is_some(),
         })
 }
 
