@@ -1,0 +1,21 @@
+# The patch file `build.rs` compiles. It lists other files and folders; the constants are the names it sees:
+# its own patches and composites, then those of every file it includes. See the README for the layout.
+
+# Where `@` files are read from, relative to this file. Included files that set neither inherit these.
+rules = "rules"
+data = "data"
+
+# `include` comes before the first patch; paths are relative to this file.
+include = [
+    "net.toml",                                       # a file: `timeout` and `keepalive`
+    "patches",                                        # a folder: every .toml file below it, subfolders too
+    "legacy.toml",                                    # its `timeout` clashes with net.toml's...
+    { legacy-timeout = "legacy.toml::timeout" },      # ...so that patch is also imported as `legacy-timeout`
+]
+
+# A composite lists patches by the names this file sees, so it can combine files. `"experimental.toml::pool-limit"`
+# is one patch of a file that is not included: it has no constant of its own, and nothing else of that file
+# is compiled. The report names it `experimental.toml::pool-limit`.
+[release-2]
+description = "Timeouts and logging of release 2, plus the experimental pool limit."
+patches = ["timeout", "legacy-timeout", "log-level", "experimental.toml::pool-limit"]
