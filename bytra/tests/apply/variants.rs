@@ -383,7 +383,7 @@ fn expect_is_judged_by_the_serving_variant_of_each_slice() {
         .variant();
     let subtype = spec(SIG_PATTERN, &SIG[..2])
         .select(Select::Exact(Arch::Arm64e))
-        .expect(&SIG[..2])
+        .expect(&[0, 0])
         .variant();
     let p = patch("p", vec![family, subtype]);
     let run = run(&bytes, [p]);
