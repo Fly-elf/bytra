@@ -73,8 +73,6 @@ pub(crate) enum ConfigErrorKind {
     UnknownArch(String),
     #[error("`{0}` is a setting, not a patch name")]
     ReservedName(String),
-    #[error("`include` is not supported yet")]
-    IncludeUnsupported,
     #[error("`{key}` takes no `{kind}` table: use {expected}")]
     UnknownValueKind {
         key: &'static str,
@@ -113,8 +111,10 @@ pub(crate) enum ConfigErrorKind {
     CompositeKey(String),
     #[error("`patches` lists `{0}` twice")]
     ChildTwice(String),
-    #[error("patches from other files (`file.toml::patch`) are not supported yet")]
-    ChildPathUnsupported,
+    #[error("a rename takes `file.toml::patch`, got `{0}`")]
+    RenameTarget(String),
+    #[error("`{0}` needs both a file and a patch name: `file.toml::patch`")]
+    BadReference(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -193,6 +193,57 @@ pub(crate) enum CompositeError {
     UnknownPatch(String),
     #[error("composites form a cycle: {}", .0.join(" → "))]
     Cycle(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum LinkError {
+    #[error("cannot read `{}`: {reason}", .path.display())]
+    Unreadable { path: PathBuf, reason: String },
+    #[error("`{}` holds no `.toml` file", .0.display())]
+    EmptyDir(PathBuf),
+    #[error("includes form a cycle: {}", paths(.0))]
+    Cycle(Vec<PathBuf>),
+    #[error(
+        "patch `{name}` is in `{}` and `{}`; import one under another name: \
+         {{ new_name = \"{hint}\" }}",
+        .first.display(),
+        .second.display()
+    )]
+    Clash {
+        name: String,
+        first: PathBuf,
+        second: PathBuf,
+        hint: String,
+    },
+    #[error("patch `{name}` of `{}` is renamed twice: `{first}` and `{second}`", .file.display())]
+    RenamedTwice {
+        file: PathBuf,
+        name: String,
+        first: String,
+        second: String,
+    },
+    #[error("no patch `{name}` in `{}`", .file.display())]
+    UnknownIn { file: PathBuf, name: String },
+    #[error(
+        "`{}` inherits `{setting}` from `{}` and from `{}`, with different directories; set \
+         `{setting}` in it",
+        .file.display(),
+        .first.display(),
+        .second.display()
+    )]
+    BaseConflict {
+        file: PathBuf,
+        setting: &'static str,
+        first: PathBuf,
+        second: PathBuf,
+    },
+}
+
+fn paths(list: &[PathBuf]) -> String {
+    list.iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" → ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

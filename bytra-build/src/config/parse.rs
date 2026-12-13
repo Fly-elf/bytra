@@ -10,6 +10,7 @@ use crate::error::{ConfigError, ConfigErrorKind};
 
 mod composite;
 mod fields;
+mod include;
 mod patch;
 mod scalar;
 mod value;
@@ -35,6 +36,7 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
     let mut errors = Vec::new();
     let mut patches = Vec::new();
     let mut composites = Vec::new();
+    let mut includes = Vec::new();
     let mut settings = Settings::default();
     for (key, value) in in_file_order(root.get_ref()) {
         let name = key.get_ref().as_ref();
@@ -64,7 +66,7 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
                     Ok(path) => settings.data = Some(path),
                     Err(error) => errors.push(error),
                 },
-                "include" => errors.push(error_at(key.span(), ConfigErrorKind::IncludeUnsupported)),
+                "include" => includes = include::includes(setting, value.span(), &mut errors),
                 _ => errors.push(error_at(
                     key.span(),
                     ConfigErrorKind::NotATable(name.to_owned()),
@@ -78,6 +80,7 @@ pub(crate) fn parse(source: &str) -> Result<Config, Vec<ConfigError>> {
             settings,
             patches,
             composites,
+            includes,
         })
     } else {
         Err(errors)

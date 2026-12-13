@@ -3,16 +3,18 @@ use std::{ops::Range, path::Path};
 use super::files::Files;
 use crate::diagnostic::Location;
 
+// Span lookups in one TOML file of the tree (`file` is its index), plus the files it names.
 #[derive(Clone, Copy)]
 pub(super) struct Places<'a> {
-    pub(super) root: &'a Path,
+    pub(super) file: usize,
+    pub(super) path: &'a Path,
     pub(super) source: &'a str,
     pub(super) files: &'a Files,
 }
 
 impl Places<'_> {
     pub(super) fn value(&self, span: &Range<usize>) -> Location {
-        locate(self.root, self.source, span.start)
+        locate(self.path, self.source, span.start)
     }
 
     pub(super) fn in_value(&self, span: &Range<usize>, text: &str, offset: usize) -> Location {
@@ -21,7 +23,7 @@ impl Places<'_> {
     }
 
     pub(super) fn in_string(&self, span: &Range<usize>, line: usize, column: usize) -> Location {
-        locate_in_string(self.root, self.source, span, line, column)
+        locate_in_string(self.path, self.source, span, line, column)
     }
 
     pub(super) fn in_file(&self, index: usize, offset: usize) -> Location {

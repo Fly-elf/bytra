@@ -1,0 +1,13 @@
+# Found by `include = ["patches"]`: every .toml file below that folder is included, in path order.
+
+[log-level]
+description = "Raise the log level from 1 to 3."
+
+[log-level.arm64]
+signature = "20 00 80 52 C0 03 5F D6"    # mov w0, #1 ; ret
+data = "60 00 80 52"                      # mov w0, #3
+
+[log-level.x86_64]
+signature = "B8 01 00 00 00 C3"          # mov eax, 1 ; ret
+offset = 1
+data = "03"                               # mov eax, 3

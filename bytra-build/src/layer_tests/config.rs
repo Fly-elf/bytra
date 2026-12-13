@@ -1,8 +1,8 @@
 use std::{ops::Range, path::PathBuf};
 
 use crate::config::{
-    Arch, CompositeDef, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature,
-    Spanned, Value, VariantDef, parse,
+    Arch, CompositeDef, Config, Content, Include, Locator, Matches, PatchDef, Place, Qualified,
+    Reference, Settings, Signature, Spanned, Value, VariantDef, parse,
 };
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
@@ -1934,17 +1934,6 @@ fn parse_reports_a_bad_setting_next_to_a_bad_patch() {
             .any(|e| matches!(e.kind, Kind::WrongType { key: "rules", .. }))
     );
     assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
-}
-
-#[test]
-fn parse_reports_an_include_setting_as_unsupported_at_its_key() {
-    for literal in ["\"more.toml\"", "[\"a.toml\", \"b.toml\"]", "5", "[]"] {
-        let line = format!("include = {literal}");
-        let src = with_settings(&[&line]);
-        let error = single_error(&src);
-        assert_eq!(error.kind, Kind::IncludeUnsupported, "{line}");
-        assert_key_span(&src, &error.span, "include");
-    }
 }
 
 #[test]
@@ -4623,8 +4612,26 @@ fn child_names(composite: &CompositeDef) -> Vec<&str> {
     composite
         .children
         .iter()
-        .map(|child| child.value.as_str())
+        .map(|child| match &child.value {
+            Reference::Local(name) => name.as_str(),
+            other => panic!("expected a local child, got {other:?}"),
+        })
         .collect()
+}
+
+fn local(name: &str) -> Reference {
+    Reference::Local(name.to_owned())
+}
+
+fn qualified_ref(file: &str, name: &str) -> Reference {
+    Reference::Qualified(Qualified {
+        file: PathBuf::from(file),
+        name: name.to_owned(),
+    })
+}
+
+fn children_of(composite: &CompositeDef) -> Vec<Reference> {
+    composite.children.iter().map(|c| c.value.clone()).collect()
 }
 
 fn composite_errors(lines: &[&str]) -> (String, Vec<ConfigError>) {
@@ -4648,8 +4655,8 @@ fn parse_reads_a_composite_with_its_children_in_list_order() {
     assert_key_span(&src, &composite.name.span, "c");
     assert_eq!(composite.description, None);
     assert_eq!(child_names(&composite), ["zeta", "alpha", "mid"]);
-    for child in &composite.children {
-        assert_value_span(&src, &child.span, &format!("\"{}\"", child.value));
+    for (child, name) in composite.children.iter().zip(["zeta", "alpha", "mid"]) {
+        assert_value_span(&src, &child.span, &format!("\"{name}\""));
     }
 }
 
@@ -4966,36 +4973,6 @@ fn parse_reports_an_empty_multiline_patches_array() {
 }
 
 #[test]
-fn parse_reports_an_entry_with_a_path_at_the_entry() {
-    let cases = [
-        "other.toml::p",
-        "dir/other.toml::p",
-        "::p",
-        "p::",
-        "a::b::c",
-    ];
-    for entry in cases {
-        let literal = format!("\"{entry}\"");
-        let line = format!("patches = [\"a\", {literal}]");
-        let (src, error) = composite_error(&[&line]);
-
-        assert_eq!(error.kind, Kind::ChildPathUnsupported, "{entry}");
-        assert_value_span(&src, &error.span, &literal);
-        assert_eq!(error.variant, None);
-    }
-}
-
-#[test]
-fn parse_reports_each_entry_with_a_path() {
-    let (src, errors) = composite_errors(&[r#"patches = ["x.toml::a", "b", "y.toml::c"]"#]);
-
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors.iter().all(|e| e.kind == Kind::ChildPathUnsupported));
-    assert_value_span(&src, &errors[0].span, "\"x.toml::a\"");
-    assert_value_span(&src, &errors[1].span, "\"y.toml::c\"");
-}
-
-#[test]
 fn parse_reports_a_repeated_entry_at_the_later_one() {
     let src = "[c]\npatches = [\"a\", \"b\", \"a\"]\n";
     let error = single_error(src);
@@ -5076,7 +5053,7 @@ fn parse_collects_every_error_of_one_composite() {
 [c]
 description = 1
 extra = true
-patches = [\"a\", \"a\", \"p.toml::b\", 3]
+patches = [\"a\", \"a\", \"::b\", 3]
 ";
     let errors = errs(src);
 
@@ -5090,7 +5067,7 @@ patches = [\"a\", \"a\", \"p.toml::b\", 3]
             },
             Kind::CompositeKey("extra".into()),
             Kind::ChildTwice("a".into()),
-            Kind::ChildPathUnsupported,
+            Kind::BadReference("::b".into()),
             Kind::WrongType {
                 key: "patches",
                 expected: "an array of patch names"
@@ -5156,8 +5133,12 @@ fn composite_errors_display_their_message_without_a_variant() {
         ),
         (Kind::ChildTwice("a".into()), "`patches` lists `a` twice"),
         (
-            Kind::ChildPathUnsupported,
-            "patches from other files (`file.toml::patch`) are not supported yet",
+            Kind::RenameTarget("net.toml".into()),
+            "a rename takes `file.toml::patch`, got `net.toml`",
+        ),
+        (
+            Kind::BadReference("::x".into()),
+            "`::x` needs both a file and a patch name: `file.toml::patch`",
         ),
         (Kind::Empty("patches"), "`patches` must not be empty"),
     ];
@@ -5200,7 +5181,7 @@ description = 2
 
 #[test]
 fn parse_reports_the_entries_of_one_list_in_list_order() {
-    let src = "[c]\npatches = [true, \"a\", \"x::y\", \"a\", 1]\n";
+    let src = "[c]\npatches = [true, \"a\", \"::y\", \"a\", 1]\n";
     let errors = errs(src);
 
     let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
@@ -5211,7 +5192,7 @@ fn parse_reports_the_entries_of_one_list_in_list_order() {
                 key: "patches",
                 expected: "an array of patch names"
             },
-            Kind::ChildPathUnsupported,
+            Kind::BadReference("::y".into()),
             Kind::ChildTwice("a".into()),
             Kind::WrongType {
                 key: "patches",
@@ -5243,4 +5224,607 @@ fn parse_reports_a_foreign_key_and_an_empty_patches_array_together() {
     assert_eq!(errors[0].kind, Kind::CompositeKey("bogus".into()));
     assert_key_span(&src, &errors[0].span, "bogus");
     assert_eq!(errors[1].kind, Kind::Empty("patches"));
+}
+
+const INCLUDE_EXPECTED: &str = "an array of files, directories and renames";
+const RENAME_EXPECTED: &str = "a \"file.toml::patch\" string";
+
+fn include_src(literal: &str) -> String {
+    with_settings(&[&format!("include = {literal}")])
+}
+
+fn includes_of(literal: &str) -> (String, Vec<Include>) {
+    let src = include_src(literal);
+    let includes = ok(&src).includes;
+    (src, includes)
+}
+
+fn include_errors(literal: &str) -> (String, Vec<ConfigError>) {
+    let src = include_src(literal);
+    let errors = errs(&src);
+    (src, errors)
+}
+
+fn include_error(literal: &str) -> (String, ConfigError) {
+    let src = include_src(literal);
+    let error = single_error(&src);
+    (src, error)
+}
+
+fn include_wrong_type() -> Kind {
+    Kind::WrongType {
+        key: "include",
+        expected: INCLUDE_EXPECTED,
+    }
+}
+
+fn rename_wrong_type() -> Kind {
+    Kind::WrongType {
+        key: "include",
+        expected: RENAME_EXPECTED,
+    }
+}
+
+fn path_entry(include: &Include) -> &Spanned<PathBuf> {
+    match include {
+        Include::Path(path) => path,
+        other => panic!("expected a path entry, got {other:?}"),
+    }
+}
+
+fn rename_entry(include: &Include) -> (&Spanned<String>, &Spanned<Qualified>) {
+    match include {
+        Include::Rename { name, target } => (name, target),
+        other => panic!("expected a rename entry, got {other:?}"),
+    }
+}
+
+fn assert_key_span_loose(src: &str, span: &Range<usize>, key: &str) {
+    let quoted = format!("\"{key}\"");
+    let found = src.get(span.clone());
+    assert!(
+        found == Some(key) || found == Some(quoted.as_str()),
+        "span {span:?} ({found:?}) is not the key {key:?}"
+    );
+}
+
+#[test]
+fn parse_reads_no_includes_without_an_include_key() {
+    assert!(ok(&doc(&[SIG, DATA])).includes.is_empty());
+    assert!(ok(&with_settings(&["rules = \"r\""])).includes.is_empty());
+}
+
+#[test]
+fn parse_reads_path_entries_in_file_order_with_their_spans() {
+    let (src, includes) = includes_of(r#"["a.toml", "patches", "../shared/b.toml"]"#);
+
+    let paths: Vec<_> = includes.iter().map(|i| &path_entry(i).value).collect();
+    assert_eq!(
+        paths,
+        [
+            &path_of("a.toml"),
+            &path_of("patches"),
+            &path_of("../shared/b.toml")
+        ]
+    );
+    for (include, literal) in
+        includes
+            .iter()
+            .zip(["\"a.toml\"", "\"patches\"", "\"../shared/b.toml\""])
+    {
+        assert_value_span(&src, &path_entry(include).span, literal);
+    }
+}
+
+#[test]
+fn parse_keeps_path_entries_as_written() {
+    let literals = [
+        "./a.toml",
+        "sub//a.toml",
+        "sub/../a.toml",
+        "dir/",
+        "/abs/a.toml",
+        "é ☕.toml",
+    ];
+    let list = literals
+        .iter()
+        .map(|l| format!("\"{l}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (_, includes) = includes_of(&format!("[{list}]"));
+
+    let paths: Vec<_> = includes
+        .iter()
+        .map(|i| path_entry(i).value.clone())
+        .collect();
+    let expected: Vec<_> = literals.iter().map(|l| path_of(l)).collect();
+    assert_eq!(paths, expected);
+}
+
+#[test]
+fn parse_reads_an_empty_string_as_the_own_directory() {
+    let src = include_src(r#"[""]"#);
+    let includes = ok(&src).includes;
+
+    assert_eq!(includes.len(), 1);
+    assert_eq!(path_entry(&includes[0]).value, path_of(""));
+    assert_value_span(&src, &path_entry(&includes[0]).span, "\"\"");
+}
+
+#[test]
+fn parse_keeps_a_repeated_path_entry() {
+    let (_, includes) = includes_of(r#"["a.toml", "a.toml"]"#);
+
+    assert_eq!(includes.len(), 2);
+    assert_eq!(
+        path_entry(&includes[0]).value,
+        path_entry(&includes[1]).value
+    );
+    assert!(path_entry(&includes[0]).span.start < path_entry(&includes[1]).span.start);
+}
+
+#[test]
+fn parse_reads_a_rename_entry() {
+    let src = include_src(r#"[{ old = "net-v1.toml::timeout" }]"#);
+    let includes = ok(&src).includes;
+
+    assert_eq!(includes.len(), 1);
+    let (name, target) = rename_entry(&includes[0]);
+    assert_eq!(name.value, "old");
+    assert_key_span(&src, &name.span, "old");
+    assert_eq!(
+        target.value,
+        Qualified {
+            file: path_of("net-v1.toml"),
+            name: "timeout".into()
+        }
+    );
+    assert_value_span(&src, &target.span, "\"net-v1.toml::timeout\"");
+}
+
+#[test]
+fn parse_reads_the_example_of_paths_and_a_rename_in_file_order() {
+    let src = include_src(r#"["a.toml", "patches", { old = "net-v1.toml::timeout" }]"#);
+    let includes = ok(&src).includes;
+
+    assert_eq!(includes.len(), 3);
+    assert_eq!(path_entry(&includes[0]).value, path_of("a.toml"));
+    assert_eq!(path_entry(&includes[1]).value, path_of("patches"));
+    let (name, target) = rename_entry(&includes[2]);
+    assert_eq!(name.value, "old");
+    assert_eq!(target.value.name, "timeout");
+}
+
+#[test]
+fn parse_keeps_the_order_of_paths_and_renames_mixed() {
+    let (_, includes) = includes_of(r#"[{ a = "x.toml::p" }, "b.toml", { c = "y.toml::q" }]"#);
+
+    assert_eq!(includes.len(), 3);
+    assert_eq!(rename_entry(&includes[0]).0.value, "a");
+    assert_eq!(path_entry(&includes[1]).value, path_of("b.toml"));
+    assert_eq!(rename_entry(&includes[2]).0.value, "c");
+}
+
+#[test]
+fn parse_reads_a_rename_target_split_at_the_last_separator() {
+    let cases = [
+        ("a.toml::x", "a.toml", "x"),
+        ("d/a.toml::x", "d/a.toml", "x"),
+        ("../d/a.toml::x", "../d/a.toml", "x"),
+        ("a::b::c", "a::b", "c"),
+        ("./a.toml::x", "./a.toml", "x"),
+    ];
+    for (text, file, name) in cases {
+        let (_, includes) = includes_of(&format!("[{{ n = \"{text}\" }}]"));
+
+        let (_, target) = rename_entry(&includes[0]);
+        assert_eq!(
+            target.value,
+            Qualified {
+                file: path_of(file),
+                name: name.into()
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn parse_accepts_a_rename_to_a_name_that_is_not_checked_here() {
+    let (src, includes) = includes_of(r#"[{ "new-name" = "x.toml::p" }, { "Ünï" = "y.toml::q" }]"#);
+
+    let (first, _) = rename_entry(&includes[0]);
+    let (second, _) = rename_entry(&includes[1]);
+    assert_eq!(first.value, "new-name");
+    assert_key_span_loose(&src, &first.span, "new-name");
+    assert_eq!(second.value, "Ünï");
+}
+
+#[test]
+fn parse_keeps_two_renames_of_one_key_and_two_renames_of_one_target() {
+    let (_, includes) = includes_of(
+        r#"[{ a = "x.toml::p" }, { a = "y.toml::q" }, { b = "x.toml::p" }, { c = "x.toml::p" }]"#,
+    );
+
+    assert_eq!(includes.len(), 4);
+}
+
+#[test]
+fn parse_reads_a_multiline_include_array_with_comments_and_a_trailing_comma() {
+    let src = "\
+include = [
+    \"a.toml\", # first
+    { old = \"b.toml::p\" },
+    # nothing here
+    \"dir\",
+]
+
+[p]
+signature = \"48\"
+data = \"90\"
+";
+    let includes = ok(src).includes;
+
+    assert_eq!(includes.len(), 3);
+    assert_value_span(src, &path_entry(&includes[0]).span, "\"a.toml\"");
+    assert_key_span(src, &rename_entry(&includes[1]).0.span, "old");
+    assert_value_span(src, &rename_entry(&includes[1]).1.span, "\"b.toml::p\"");
+    assert_value_span(src, &path_entry(&includes[2]).span, "\"dir\"");
+}
+
+#[test]
+fn parse_reads_include_after_the_patches_and_next_to_the_other_settings() {
+    let src = "\
+rules = \"r\"
+
+[p]
+signature = \"48\"
+data = \"90\"
+
+[c]
+patches = [\"p\"]
+";
+    let src = format!("{src}\n[q]\nsignature = \"49\"\ndata = \"91\"\n");
+    let config = ok(&format!("include = [\"a.toml\"]\ndata = \"d\"\n{src}"));
+
+    assert_eq!(config.includes.len(), 1);
+    assert_eq!(config.settings.data.unwrap().value, path_of("d"));
+    assert_eq!(config.settings.rules.unwrap().value, path_of("r"));
+    assert_eq!(config.patches.len(), 2);
+    assert_eq!(config.composites.len(), 1);
+}
+
+#[test]
+fn parse_reports_an_include_that_is_not_an_array_at_its_value() {
+    let cases = ["\"a.toml\"", "5", "true", "1.5"];
+    for literal in cases {
+        let (src, error) = include_error(literal);
+
+        assert_eq!(error.kind, include_wrong_type(), "{literal}");
+        assert_eq!(&src[error.span.clone()], literal, "{literal}");
+        assert_eq!(error.variant, None);
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_include_array_at_the_array() {
+    let (src, error) = include_error("[]");
+
+    assert_eq!(error.kind, Kind::Empty("include"));
+    assert_eq!(&src[error.span.clone()], "[]");
+}
+
+#[test]
+fn parse_reports_an_empty_multiline_include_array() {
+    let src = with_settings(&["include = [\n  # nothing yet\n]"]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::Empty("include"));
+    assert!(src[error.span.clone()].starts_with('['));
+}
+
+#[test]
+fn parse_reports_an_entry_that_is_neither_a_string_nor_a_table_at_the_entry() {
+    for literal in ["1", "true", "2.5", "[\"b\"]", "[]"] {
+        let (src, error) = include_error(&format!("[\"a.toml\", {literal}, \"c.toml\"]"));
+
+        assert_eq!(error.kind, include_wrong_type(), "{literal}");
+        assert_eq!(&src[error.span.clone()], literal, "{literal}");
+    }
+}
+
+#[test]
+fn parse_reports_every_entry_of_the_wrong_type() {
+    let (src, errors) = include_errors(r#"[1, "a.toml", true]"#);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.kind == include_wrong_type()));
+    assert_eq!(&src[errors[0].span.clone()], "1");
+    assert_eq!(&src[errors[1].span.clone()], "true");
+}
+
+#[test]
+fn parse_reports_a_table_without_one_key_at_the_entry() {
+    for literal in [
+        "{}",
+        r#"{ a = "x.toml::p", b = "y.toml::q" }"#,
+        r#"{ a = "x.toml::p", b = "y.toml::q", c = "z.toml::r" }"#,
+    ] {
+        let (src, error) = include_error(&format!("[\"a.toml\", {literal}]"));
+
+        assert_eq!(error.kind, Kind::OneKeyTable("rename"), "{literal}");
+        assert_eq!(&src[error.span.clone()], literal, "{literal}");
+    }
+}
+
+#[test]
+fn parse_reports_a_reserved_rename_key_at_the_key() {
+    for key in ["rules", "data", "include"] {
+        let (src, error) = include_error(&format!("[{{ {key} = \"x.toml::p\" }}]"));
+
+        assert_eq!(error.kind, Kind::ReservedName(key.into()), "{key}");
+        assert_key_span_loose(&src, &error.span, key);
+        assert!(src[error.span.clone()].contains(key));
+    }
+}
+
+#[test]
+fn parse_accepts_a_rename_key_that_only_contains_a_reserved_word() {
+    let (_, includes) = includes_of(r#"[{ rules2 = "x.toml::p" }, { my_data = "y.toml::q" }]"#);
+
+    assert_eq!(includes.len(), 2);
+}
+
+#[test]
+fn parse_reports_a_rename_value_that_is_not_a_string() {
+    for literal in [
+        "5",
+        "true",
+        "1.5",
+        "[\"x.toml::p\"]",
+        "{ f = \"x.toml::p\" }",
+    ] {
+        let entry = format!("{{ old = {literal} }}");
+        let (src, error) = include_error(&format!("[{entry}]"));
+
+        assert_eq!(error.kind, rename_wrong_type(), "{literal}");
+        assert_within(&src, &error.span, &entry);
+    }
+}
+
+#[test]
+fn parse_reports_a_dotted_rename_key_as_a_table_value() {
+    let (_, error) = include_error(r#"[{ a.b = "x.toml::p" }]"#);
+
+    assert_eq!(error.kind, rename_wrong_type());
+}
+
+#[test]
+fn parse_reports_a_rename_value_without_a_separator_at_the_value() {
+    for text in ["net.toml", "", "net.toml:p", "net.toml:", "a:b"] {
+        let literal = format!("\"{text}\"");
+        let (src, error) = include_error(&format!("[{{ old = {literal} }}]"));
+
+        assert_eq!(error.kind, Kind::RenameTarget(text.into()), "{text:?}");
+        assert_value_span(&src, &error.span, &literal);
+    }
+}
+
+#[test]
+fn parse_reports_a_rename_value_with_an_empty_file_or_name_at_the_value() {
+    for text in ["::x", "a.toml::", "::", "a::b::", "::::"] {
+        let literal = format!("\"{text}\"");
+        let (src, error) = include_error(&format!("[{{ old = {literal} }}]"));
+
+        assert_eq!(error.kind, Kind::BadReference(text.into()), "{text:?}");
+        assert_value_span(&src, &error.span, &literal);
+    }
+}
+
+#[test]
+fn parse_reports_every_bad_include_entry_in_list_order() {
+    let (src, errors) = include_errors(
+        r#"["a.toml", 5, {}, { rules = "x.toml::p" }, { n = 1 }, { n = "plain" }, { n = "::x" }, "b.toml"]"#,
+    );
+
+    let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            include_wrong_type(),
+            Kind::OneKeyTable("rename"),
+            Kind::ReservedName("rules".into()),
+            rename_wrong_type(),
+            Kind::RenameTarget("plain".into()),
+            Kind::BadReference("::x".into()),
+        ]
+    );
+    let starts: Vec<_> = errors.iter().map(|e| e.span.start).collect();
+    assert!(starts.is_sorted(), "{starts:?} in {src:?}");
+    assert!(errors.iter().all(|e| e.variant.is_none()));
+}
+
+#[test]
+fn parse_reports_a_bad_include_next_to_a_bad_patch_and_a_bad_setting() {
+    let src = "\
+rules = 5
+include = [1]
+
+[p]
+signature = \"48\"
+";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|e| matches!(e.kind, Kind::WrongType { key: "rules", .. }))
+    );
+    assert!(errors.iter().any(|e| e.kind == include_wrong_type()));
+    assert!(errors.iter().any(|e| e.kind == Kind::MissingContent));
+}
+
+#[test]
+fn parse_reports_an_include_table_value_as_a_reserved_name() {
+    let src = "include = { a = \"x.toml::p\" }\n\n[p]\nsignature = \"48\"\ndata = \"90\"\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ReservedName("include".into()));
+    assert_key_span(src, &error.span, "include");
+}
+
+#[test]
+fn parse_reports_an_include_error_before_the_first_table() {
+    let src = "include = []\n\n[p]\nsignature = \"48\"\ndata = \"90\"\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::Empty("include"));
+    assert_eq!(&src[error.span.clone()], "[]");
+}
+
+#[test]
+fn parse_reads_a_qualified_composite_child_next_to_a_local_one() {
+    let src = composite_doc(&[r#"patches = ["a", "x.toml::b"]"#]);
+    let composite = composite_of(&src);
+
+    assert_eq!(
+        children_of(&composite),
+        [local("a"), qualified_ref("x.toml", "b")]
+    );
+    assert_value_span(&src, &composite.children[0].span, "\"a\"");
+    assert_value_span(&src, &composite.children[1].span, "\"x.toml::b\"");
+}
+
+#[test]
+fn parse_reads_qualified_children_split_at_the_last_separator() {
+    let cases = [
+        ("dir/other.toml::p", "dir/other.toml", "p"),
+        ("../up/other.toml::p", "../up/other.toml", "p"),
+        ("./other.toml::p", "./other.toml", "p"),
+        ("a::b::c", "a::b", "c"),
+        ("p.toml::é☕", "p.toml", "é☕"),
+    ];
+    for (text, file, name) in cases {
+        let composite = composite_of(&composite_doc(&[&format!("patches = [\"{text}\"]")]));
+
+        assert_eq!(
+            children_of(&composite),
+            [qualified_ref(file, name)],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn parse_reads_only_qualified_children() {
+    let src = composite_doc(&[r#"patches = ["x.toml::a", "y.toml::a"]"#]);
+    let composite = composite_of(&src);
+
+    assert_eq!(
+        children_of(&composite),
+        [qualified_ref("x.toml", "a"), qualified_ref("y.toml", "a")]
+    );
+}
+
+#[test]
+fn parse_keeps_the_spans_of_qualified_children_in_a_multiline_list() {
+    let src = "[c]\npatches = [\n    \"a\", # first\n    \"d/x.toml::b\",\n    \"é.toml::c\",\n]\n";
+    let composite = composite_of(src);
+
+    assert_eq!(composite.children.len(), 3);
+    assert_value_span(src, &composite.children[1].span, "\"d/x.toml::b\"");
+    assert_value_span(src, &composite.children[2].span, "\"é.toml::c\"");
+}
+
+#[test]
+fn parse_reads_qualified_children_of_an_inline_table_composite() {
+    let composite = composite_of("c = { patches = [\"x.toml::a\", \"b\"] }\n");
+
+    assert_eq!(
+        children_of(&composite),
+        [qualified_ref("x.toml", "a"), local("b")]
+    );
+}
+
+#[test]
+fn parse_reports_a_qualified_child_with_an_empty_part_at_the_entry() {
+    for text in ["::p", "p.toml::", "::", "a::b::", "p::::"] {
+        let literal = format!("\"{text}\"");
+        let line = format!("patches = [\"a\", {literal}]");
+        let (src, error) = composite_error(&[&line]);
+
+        assert_eq!(error.kind, Kind::BadReference(text.into()), "{text}");
+        assert_value_span(&src, &error.span, &literal);
+        assert_eq!(error.variant, None);
+    }
+}
+
+#[test]
+fn parse_reports_each_bad_qualified_child() {
+    let (src, errors) = composite_errors(&[r#"patches = ["::a", "b", "y.toml::", "x.toml::c"]"#]);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].kind, Kind::BadReference("::a".into()));
+    assert_eq!(errors[1].kind, Kind::BadReference("y.toml::".into()));
+    assert_value_span(&src, &errors[0].span, "\"::a\"");
+    assert_value_span(&src, &errors[1].span, "\"y.toml::\"");
+}
+
+#[test]
+fn parse_reports_a_repeated_qualified_child_at_the_later_one() {
+    let src = "[c]\npatches = [\"x.toml::b\", \"a\", \"x.toml::b\"]\n";
+    let error = single_error(src);
+
+    assert!(
+        matches!(error.kind, Kind::ChildTwice(_)),
+        "{:?}",
+        error.kind
+    );
+    let later = src.rfind("\"x.toml::b\"").unwrap();
+    assert!(
+        error.span == (later..later + 11) || error.span == (later + 1..later + 10),
+        "{:?}",
+        error.span
+    );
+}
+
+#[test]
+fn parse_accepts_a_local_name_and_the_same_name_in_another_file() {
+    let composite = composite_of(&composite_doc(&[
+        r#"patches = ["x", "a.toml::x", "b.toml::x"]"#,
+    ]));
+
+    assert_eq!(
+        children_of(&composite),
+        [
+            local("x"),
+            qualified_ref("a.toml", "x"),
+            qualified_ref("b.toml", "x")
+        ]
+    );
+}
+
+#[test]
+fn parse_compares_qualified_children_as_written() {
+    let composite = composite_of(&composite_doc(&[
+        r#"patches = ["a.toml::x", "./a.toml::x", "a.toml::y"]"#,
+    ]));
+
+    assert_eq!(composite.children.len(), 3);
+}
+
+#[test]
+fn parse_does_not_check_that_a_qualified_file_or_patch_exists() {
+    let config = ok("[c]\npatches = [\"nowhere/none.toml::missing\"]\n");
+
+    assert!(config.patches.is_empty());
+    assert_eq!(config.composites.len(), 1);
+}
+
+#[test]
+fn parse_reports_qualified_children_of_two_composites_independently() {
+    let config = ok("[x]\npatches = [\"f.toml::a\"]\n\n[y]\npatches = [\"f.toml::a\"]\n");
+
+    assert_eq!(config.composites.len(), 2);
 }

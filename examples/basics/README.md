@@ -17,6 +17,9 @@ cargo run -q --manifest-path examples/basics/Cargo.toml --bin basic
 | `address` | Patch a value at a fixed virtual address with `address`, check its bytes with `expect`, and re-apply to get `AlreadyApplied`. |
 | `errors` | Handle `Error::Patches`, `Error::Format` and `Error::Io`. |
 
+For a patch set split across several files (`include`, a rename, `file.toml::patch` entries in a composite), see
+the [layout](../layout/README.md) project.
+
 The demo binaries (fat, arm64-only and x86_64-only) are built by `build.rs`, which then runs
 `bytra_build::compile("patches.toml")`. A real project only needs that `compile` line and its own
 `patches.toml`. Each example declares `mod patches { bytra::include_patches!(); }` as your crate would.

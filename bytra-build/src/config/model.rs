@@ -5,6 +5,7 @@ pub(crate) struct Config {
     pub(crate) settings: Settings,
     pub(crate) patches: Vec<PatchDef>,
     pub(crate) composites: Vec<CompositeDef>,
+    pub(crate) includes: Vec<Include>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -24,7 +25,28 @@ pub(crate) struct PatchDef {
 pub(crate) struct CompositeDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
-    pub(crate) children: Vec<Spanned<String>>,
+    pub(crate) children: Vec<Spanned<Reference>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Include {
+    Path(Spanned<PathBuf>),
+    Rename {
+        name: Spanned<String>,
+        target: Spanned<Qualified>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reference {
+    Local(String),
+    Qualified(Qualified),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Qualified {
+    pub(crate) file: PathBuf,
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -41,6 +41,7 @@ pub(crate) struct Patch {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) variants: Vec<Variant>,
+    pub(crate) public: bool,
 }
 
 pub(crate) struct Composite {

@@ -6,6 +6,7 @@ pub(crate) struct Patch {
     pub(crate) location: Location,
     pub(crate) description: Option<String>,
     pub(crate) variants: Vec<Variant>,
+    pub(crate) public: bool,
 }
 
 impl Patch {

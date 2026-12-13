@@ -2,7 +2,8 @@
 //!
 //! [`compile`] checks every patch and fails the build, at file, line and column, on any mistake;
 //! [`include_patches!`] then brings in one constant per patch or composite. Keep `bytra` and
-//! `bytra-build` on the same version: the generated code does not compile otherwise.
+//! `bytra-build` on the same version: the generated code does not compile otherwise. A large patch
+//! file can be [split across files](#several-patch-files).
 //!
 //! `Cargo.toml`:
 //!
@@ -245,9 +246,10 @@
 //! | `rules` | `signature` files | the patch file's folder |
 //! | `data` | `data`, `expect` and `asm` files | the patch file's folder |
 //!
-//! The folders are relative to the patch file's folder. Files are read when the build script runs,
-//! each once however many patches name it, and cargo reruns the build script when one changes.
-//! `rules`, `data` and `include` cannot name a patch; `include` is not supported.
+//! The folders are relative to the patch file's folder; a file brought in by `include` inherits
+//! them, see [Folders for `rules` and `data`](#folders-for-rules-and-data). Files are read when the
+//! build script runs, each once however many patches name it, and cargo reruns the build script when
+//! one changes. `rules`, `data` and `include` cannot name a patch.
 //!
 //! ## Which slices
 //!
@@ -438,7 +440,7 @@
 //! | Rule | |
 //! |---|---|
 //! | keys | `description` and `patches` only; a table holding `patches` is a composite, so it cannot also hold patch keys |
-//! | entries | names of a patch or composite of the same file, each at most once per list; `"other.toml::patch"` is not supported yet |
+//! | entries | names of a patch or composite the file sees, or `"other.toml::patch"` (see [Composite entries from other files](#composite-entries-from-other-files)); each at most once per list |
 //! | nesting | a composite may list composites, to any depth, as long as they do not list each other in a circle |
 //! | order | the leaves apply in the order the entries reach them, nested composites expanded in place |
 //! | a patch reached twice | applied once: `["hotfix-2-3-1", "client-limit"]` writes `client-limit` one time |
@@ -463,6 +465,101 @@
 //! With `arm64-limit` for `arch = "arm64"` and `x86-64-limit` for `arch = "x86_64"`, a composite of
 //! both applies `arm64-limit` to an arm64 binary and skips `x86-64-limit`; `apply` of the child
 //! `x86-64-limit` itself on that binary fails.
+//!
+//! ## Several patch files
+//!
+//! `include`, above the first patch, brings in the patches of other files, with paths relative to
+//! the file that lists them. Beside `patches.toml` sit `net.toml`, `net-v1.toml` and a `patches/`
+//! folder:
+//!
+//! ```toml
+//! # patches.toml
+//! rules = "rules"                                    # inherited by every included file
+//! data = "data"
+//! include = [
+//!     "net.toml",                                    # a file: timeout, keepalive
+//!     "patches",                                     # a folder: every .toml below it
+//!     "net-v1.toml",                                 # its `timeout` would clash with net.toml's…
+//!     { legacy_timeout = "net-v1.toml::timeout" },   # …so it comes in as `legacy_timeout`
+//! ]
+//!
+//! [all-timeouts]
+//! patches = ["timeout", "legacy_timeout"]            # a composite names what the file sees
+//! ```
+//!
+//! generates one constant for each name `patches.toml` sees: `TIMEOUT`, `KEEPALIVE`, the patches of
+//! `patches/`, `LEGACY_TIMEOUT` and `ALL_TIMEOUTS`.
+//!
+//! | `include` entry | Brings in |
+//! |---|---|
+//! | `"net.toml"` | every patch and composite of the file, under its own name |
+//! | `"patches"` | every `.toml` file below the folder, subfolders too, in path order; names starting with `.` are skipped; the folder must hold one |
+//! | `{ legacy_timeout = "net-v1.toml::timeout" }` | that patch alone, named `legacy_timeout`; its own name is hidden in this file, whichever entry brings it |
+//!
+//! <div class="warning">
+//!
+//! Include a sub-folder such as `patches`, never the package root (`"."` or `""` from a file beside
+//! `Cargo.toml`): `Cargo.toml` is read as a patch file, and cargo scanning `target/` may rerun the
+//! build script on every build.
+//!
+//! </div>
+//!
+//! ### Names
+//!
+//! There is no namespace: a file sees its own patches and composites, and those of the files it
+//! includes, however deep. An included file never sees the names of the file that includes it. The
+//! names of the patch file passed to [`compile`] are the constants.
+//!
+//! | In one file's view | Result |
+//! |---|---|
+//! | the same patch reached twice, through two entries | one patch |
+//! | two different patches with one name | error at the entry that brings the second |
+//! | a patch renamed by two entries of one file | error at the second rename |
+//!
+//! Without the rename, the build fails at the `"net-v1.toml"` entry, and says how to fix it:
+//!
+//! ```text
+//! patches.toml:6:5: patch `timeout` is in `net.toml` and `net-v1.toml`; import one under another name: { new_name = "net-v1.toml::timeout" }
+//! ```
+//!
+//! ### Folders for `rules` and `data`
+//!
+//! An included file sets [`rules` and `data`](#files) itself, relative to itself, or inherits them
+//! from the file that includes it. In the example, `patches/ui/banner.toml` may write
+//! `signature = "@banner.yar"`: it is read from `rules/`, beside `patches.toml`, not beside
+//! `banner.toml`.
+//!
+//! | A file that sets no `rules` or `data` | Reads `@` files from |
+//! |---|---|
+//! | included by a file that sets it | the folder that file sets |
+//! | included by one that sets none, itself included by one that does | the same, up the chain |
+//! | no file up the chain sets it | its own folder |
+//! | included by two files that set different folders | an error if it has `@` files of that kind: set it in the file |
+//!
+//! ### Composite entries from other files
+//!
+//! A composite entry may be `"file.toml::patch"`: a patch straight from a file, whether the file is
+//! included or not. The path is relative to the file with the composite.
+//!
+//! ```toml
+//! include = ["fixes.toml"]                        # client-limit, retry-limit
+//!
+//! [hotfix-2-3-2]
+//! patches = [
+//!     "client-limit",                             # a name of this file's view
+//!     "experimental.toml::pool-limit",            # one patch of a file never included
+//! ]
+//! ```
+//!
+//! `pool-limit` gets no constant of its own, and only it is compiled of `experimental.toml`: its
+//! other patches and their files are not read. The report and the errors of
+//! [`bytra::Patcher::apply`] name it `experimental.toml::pool-limit`, the path relative to the
+//! patch file's folder (`../x.toml` outside it).
+//!
+//! | Composite entry | Names |
+//! |---|---|
+//! | `"limit"` | a patch or composite in the view of the file holding the composite |
+//! | `"fixes.toml::limit"` | `limit` in the view of `fixes.toml`: its own patches and what it includes |
 //!
 //! ## Checking the bytes first
 //!
@@ -512,7 +609,7 @@
 //! | `[name.<arch>]` | no | an [arch variant](#arch-variants): `arm64`, `x86_64`, `arm64e`, `"arm64e.x1"` or `x86_64h`, holding any of the keys above but `arch` and `description` | |
 //!
 //! Any other key is an error, and a composite takes no key but `description` and `patches`. Above the first patch the file may set `rules` and `data`, see
-//! [Files](#files).
+//! [Files](#files), and `include`, see [Several patch files](#several-patch-files).
 //!
 //! # Errors
 //!
@@ -589,7 +686,7 @@
 //! patches = []
 //!
 //! [names]
-//! patches = ["client-limit", 7, "other.toml::limit"]
+//! patches = ["client-limit", 7, "other.toml::"]
 //!
 //! [loose]
 //! patches = "client-limit"
@@ -600,7 +697,7 @@
 //! patches.toml:3:1: a composite holds only `description` and `patches`: remove `owner`
 //! patches.toml:6:11: `patches` must not be empty
 //! patches.toml:9:28: `patches` must be an array of patch names
-//! patches.toml:9:31: patches from other files (`file.toml::patch`) are not supported yet
+//! patches.toml:9:31: `other.toml::` needs both a file and a patch name: `file.toml::patch`
 //! patches.toml:12:11: `patches` must be an array of patch names
 //! ```
 //!
@@ -628,12 +725,55 @@
 //! | a key other than `description`, `patches`, sub-tables included | the key |
 //! | `patches` not an array, or an entry not a string | the value, or the entry |
 //! | `patches = []` | the value |
-//! | `"file.toml::patch"` | the entry: other files are not supported yet |
+//! | `"file.toml::"`, `"::patch"` | the entry |
 //! | a name listed twice in one list | the second entry |
-//! | a name that is no patch or composite of the file | the entry, once for each entry naming it |
+//! | a bare name that is no patch or composite the file sees | the entry, once for each entry naming it |
 //! | a cycle, a composite listing itself included (`a → a`) | the entry that closes it, once per cycle |
 //!
-//! The files the patches name are read only once the patch file itself is valid. Their problems
+//! [Several patch files](#several-patch-files) add their own, each at the entry that causes it, in
+//! the file that holds it. First every file is found and read:
+//!
+//! ```toml
+//! # patches.toml
+//! include = [
+//!     "nope.toml",                          # no such file
+//!     "empty",                              # a folder without a .toml
+//! ]
+//! ```
+//!
+//! ```text
+//! patches.toml:2:5: cannot read `nope.toml`: No such file or directory (os error 2)
+//! patches.toml:3:5: `empty` holds no `.toml` file
+//! ```
+//!
+//! Then the names are resolved:
+//!
+//! ```toml
+//! # patches.toml
+//! include = [
+//!     { first = "net.toml::timeout" },
+//!     { second = "net.toml::timeout" },     # the same patch, renamed twice
+//!     { limit = "net.toml::limt" },         # net.toml has no `limt`
+//! ]
+//! ```
+//!
+//! ```text
+//! patches.toml:3:7: patch `timeout` of `net.toml` is renamed twice: `first` and `second`
+//! patches.toml:4:15: no patch `limt` in `net.toml`
+//! ```
+//!
+//! | `include` problem | Reported at |
+//! |---|---|
+//! | not an array, `[]`, or an entry that is no string or one-key table | the value, or the entry |
+//! | a rename with a key `rules`, `data` or `include`, a value that is no `"file.toml::patch"` string, or with several keys | the key, the value or the entry |
+//! | a file or folder missing or unreadable, a folder with no `.toml` file | the entry (the value of a rename) |
+//! | a cycle of `include` entries and renames: `a.toml → b.toml → a.toml` | the entry that closes it, once per cycle |
+//! | two patches with one name, a patch renamed twice | the entry that brings the second, the second rename's key |
+//! | a rename or `"file.toml::patch"` naming no patch of the file | the value |
+//! | a file inheriting `rules` or `data` from two files with different folders | the entry that brings the second |
+//! | a syntax or key error in an included file | its own file, line and column |
+//!
+//! The files the patches name are read only once every patch file is valid. Their problems
 //! are reported where they are:
 //!
 //! | Problem | Reported at |
@@ -672,8 +812,8 @@
 //! rules/banner.yar:1:6: a rule must have exactly one pattern, found 2
 //! ```
 //!
-//! The patch file comes first, then each other file in the order the patches name it; within a
-//! file, by line and column.
+//! The patch file comes first, then the included patch files in the order `include` reaches them,
+//! then each other file in the order the patches name it; within a file, by line and column.
 //!
 //! # Logging
 //!
@@ -771,21 +911,22 @@ mod config {
     mod parse;
 
     pub(crate) use model::{
-        Arch, CompositeDef, Config, Content, Locator, Matches, PatchDef, Place, Settings,
-        Signature, Spanned, Value, VariantDef,
+        Arch, CompositeDef, Config, Content, Include, Locator, Matches, PatchDef, Place, Qualified,
+        Reference, Settings, Signature, Spanned, Value, VariantDef,
     };
     pub(crate) use parse::parse;
 }
 
 mod patch {
-    mod composite;
     mod content;
     mod failures;
     mod files;
     mod model;
+    mod names;
     mod place;
     mod set;
     mod signature;
+    mod tree;
 
     pub(crate) use model::{Composite, Locator, Patch, Scope, Variant};
     pub(crate) use set::PatchSet;

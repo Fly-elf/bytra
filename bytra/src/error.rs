@@ -82,6 +82,9 @@ pub enum Error {
 #[non_exhaustive]
 pub struct PatchError {
     /// The patch's name, as written in the patch file.
+    ///
+    /// A patch that no constant names, only a composite through `"file.toml::patch"`, appears as
+    /// `file.toml::patch`.
     pub patch: &'static str,
     /// The slice the failure concerns; `None` when no slice is involved
     /// ([`NotApplicable`](PatchErrorKind::NotApplicable)).
