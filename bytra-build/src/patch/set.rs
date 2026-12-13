@@ -5,6 +5,7 @@ use std::{
 
 use log::{debug, trace};
 
+use super::composite;
 use super::content::{self, AsmStub};
 use super::failures::{Failures, at};
 use super::files::Files;
@@ -65,7 +66,13 @@ impl PatchSet {
             &mut build.failures,
         );
         build.warn_short_expects();
-        build.finish(&files)
+        let composites = composite::flatten(
+            build.places,
+            config.composites,
+            &build.patches,
+            &mut build.failures,
+        );
+        build.finish(&files, composites)
     }
 
     pub(crate) fn patches(&self) -> &[Patch] {
@@ -337,7 +344,11 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn finish(self, files: &Files) -> Result<PatchSet, Vec<Diagnostic>> {
+    fn finish(
+        self,
+        files: &Files,
+        composites: Vec<Composite>,
+    ) -> Result<PatchSet, Vec<Diagnostic>> {
         let root = self.places.root;
         if !self.failures.is_empty() {
             return Err(self.failures.finish(root, files));
@@ -348,7 +359,7 @@ impl<'a> Build<'a> {
             .collect();
         Ok(PatchSet {
             patches: self.patches,
-            composites: Vec::new(),
+            composites,
             scopes: self.scopes,
             files,
             warnings: self.warnings,

@@ -1,17 +1,75 @@
-use toml::de::DeTable;
+use toml::de::{DeTable, DeValue};
 
+use super::{error_at, in_file_order, string, wrong_type};
 use crate::{
     config::{CompositeDef, Spanned as Located},
-    error::ConfigError,
+    error::{ConfigError, ConfigErrorKind},
 };
 
-#[expect(dead_code, reason = "skeleton")]
-#[expect(unused_variables, reason = "skeleton")]
-#[expect(clippy::ptr_arg, reason = "skeleton")]
 pub(super) fn composite_def(
     name: Located<String>,
     table: &DeTable<'_>,
     errors: &mut Vec<ConfigError>,
 ) -> Option<CompositeDef> {
-    todo!()
+    let before = errors.len();
+    let mut description = None;
+    let mut children = Vec::new();
+    for (key, value) in in_file_order(table) {
+        let span = value.span();
+        match key.get_ref().as_ref() {
+            "description" => match string(value.get_ref(), span, "description") {
+                Ok(text) => description = Some(text.to_owned()),
+                Err(error) => errors.push(error),
+            },
+            "patches" => children = children_of(value.get_ref(), span, errors),
+            other => errors.push(error_at(
+                key.span(),
+                ConfigErrorKind::CompositeKey(other.to_owned()),
+            )),
+        }
+    }
+
+    if errors.len() > before {
+        return None;
+    }
+    Some(CompositeDef {
+        name,
+        description,
+        children,
+    })
+}
+
+fn children_of(
+    value: &DeValue<'_>,
+    span: std::ops::Range<usize>,
+    errors: &mut Vec<ConfigError>,
+) -> Vec<Located<String>> {
+    const EXPECTED: &str = "an array of patch names";
+    let DeValue::Array(entries) = value else {
+        errors.push(wrong_type(span, "patches", EXPECTED));
+        return Vec::new();
+    };
+    if entries.is_empty() {
+        errors.push(error_at(span, ConfigErrorKind::Empty("patches")));
+        return Vec::new();
+    }
+    let mut children: Vec<Located<String>> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let span = entry.span();
+        let Some(text) = entry.get_ref().as_str() else {
+            errors.push(wrong_type(span, "patches", EXPECTED));
+            continue;
+        };
+        if text.contains("::") {
+            errors.push(error_at(span, ConfigErrorKind::ChildPathUnsupported));
+        } else if children.iter().any(|child| child.value == text) {
+            errors.push(error_at(span, ConfigErrorKind::ChildTwice(text.to_owned())));
+        } else {
+            children.push(Located {
+                value: text.to_owned(),
+                span,
+            });
+        }
+    }
+    children
 }
