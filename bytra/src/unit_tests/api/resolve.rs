@@ -9,7 +9,7 @@ mod synth;
 
 use synth::*;
 
-use super::{Resolved, Scan, resolve};
+use super::{Resolved, Scan, resolve, serving};
 use crate::api::private::{Area, Locator, Place, Scope, Select, Variant, leaf};
 use crate::api::{Entry, Matches, Patch, Status};
 use crate::macho::{Arch, Family, Slice, parse};
@@ -1833,4 +1833,490 @@ fn address_patch_selecting_no_slice_is_not_applicable() {
         errors(only_address(&[p], &bytes, &slices)),
         vec![error("p", None, PatchErrorKind::NotApplicable)]
     );
+}
+
+// Variants of one patch: the most specific one that selects a slice serves it.
+
+fn serving_index(variants: &'static [Variant], arch: Arch) -> Option<usize> {
+    let served = serving(variants, arch)?;
+    Some(
+        variants
+            .iter()
+            .position(|candidate| ptr::eq(candidate, served))
+            .expect("serving returns one of the variants it was given"),
+    )
+}
+
+fn marked(select: Select, mark: u8) -> Variant {
+    selecting(at(0, Vec::leak(vec![mark])), select)
+}
+
+fn ranked(selects: &[Select]) -> &'static [Variant] {
+    let variants = selects
+        .iter()
+        .zip(1..)
+        .map(|(&select, mark)| marked(select, mark))
+        .collect::<Vec<_>>();
+    Vec::leak(variants)
+}
+
+const ARM64_FAMILY: Select = Select::Family(Family::Arm64);
+const X86_64_FAMILY: Select = Select::Family(Family::X86_64);
+
+#[test]
+fn serving_prefers_exact_over_family_over_any_in_every_declaration_order() {
+    let tiers = [Select::Any, ARM64_FAMILY, Select::Exact(Arch::Arm64e)];
+    let orders: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in orders {
+        let selects: Vec<Select> = order.iter().map(|&tier| tiers[tier]).collect();
+        let variants = ranked(&selects);
+        let position = |tier: usize| order.iter().position(|&placed| placed == tier);
+        assert_eq!(
+            serving_index(variants, Arch::Arm64e),
+            position(2),
+            "{order:?}"
+        );
+        assert_eq!(
+            serving_index(variants, Arch::Arm64),
+            position(1),
+            "{order:?}"
+        );
+        assert_eq!(
+            serving_index(variants, Arch::X86_64),
+            position(0),
+            "{order:?}"
+        );
+    }
+}
+
+#[test]
+fn serving_skips_a_more_specific_variant_of_another_arch() {
+    let variants = ranked(&[
+        Select::Exact(Arch::Arm64eX1),
+        ARM64_FAMILY,
+        Select::Exact(Arch::X86_64h),
+    ]);
+    let cases = [
+        (Arch::Arm64, Some(1)),
+        (Arch::Arm64e, Some(1)),
+        (Arch::Arm64eX1, Some(0)),
+        (ARM64_OTHER, Some(1)),
+        (Arch::X86_64, None),
+        (Arch::X86_64h, Some(2)),
+    ];
+    for (arch, expected) in cases {
+        assert_eq!(serving_index(variants, arch), expected, "{arch}");
+    }
+}
+
+#[test]
+fn serving_tells_the_two_subtypes_of_one_family_apart() {
+    let variants = ranked(&[
+        Select::Exact(Arch::Arm64eX1),
+        Select::Exact(Arch::Arm64e),
+        ARM64_FAMILY,
+    ]);
+    assert_eq!(serving_index(variants, Arch::Arm64eX1), Some(0));
+    assert_eq!(serving_index(variants, Arch::Arm64e), Some(1));
+    assert_eq!(serving_index(variants, Arch::Arm64), Some(2));
+}
+
+#[test]
+fn serving_takes_an_unnamed_subtype_as_exact_only_for_a_variant_naming_it() {
+    let variants = ranked(&[ARM64_FAMILY, Select::Exact(ARM64_OTHER)]);
+    assert_eq!(serving_index(variants, ARM64_OTHER), Some(1));
+    assert_eq!(serving_index(variants, Arch::Arm64), Some(0));
+}
+
+#[test]
+fn serving_takes_the_x86_64_family_below_its_haswell_subtype() {
+    let variants = ranked(&[X86_64_FAMILY, Select::Exact(Arch::X86_64h)]);
+    assert_eq!(serving_index(variants, Arch::X86_64h), Some(1));
+    assert_eq!(serving_index(variants, Arch::X86_64), Some(0));
+    assert_eq!(serving_index(variants, Arch::Arm64), None);
+}
+
+#[test]
+fn serving_is_none_when_no_variant_selects_the_arch() {
+    let cases: [(&[Select], Arch); 4] = [
+        (&[], Arch::Arm64),
+        (&[Select::Exact(Arch::Arm64e)], Arch::Arm64),
+        (&[X86_64_FAMILY, Select::Exact(Arch::X86_64h)], Arch::Arm64e),
+        (&[Select::Exact(ARM64_OTHER)], Arch::Arm64),
+    ];
+    for (selects, arch) in cases {
+        assert_eq!(
+            serving_index(ranked(selects), arch),
+            None,
+            "{selects:?} on {arch}"
+        );
+    }
+}
+
+#[test]
+fn serving_a_lone_variant_that_selects_returns_it() {
+    let variants = ranked(&[Select::Any]);
+    let served = serving(variants, Arch::X86_64h).unwrap();
+    assert!(ptr::eq(served, &variants[0]));
+}
+
+// Two variants over their own scopes; rule `a` writes `A` at +0x10 and rule `b` writes `B` at +0x20.
+const A: &[u8] = &[0xaa];
+const B: &[u8] = &[0xbb];
+
+fn tagged(scope: &'static Scope, rule: &'static str, data: &'static [u8]) -> Variant {
+    Sig {
+        data,
+        ..variant(scope, rule)
+    }
+    .into()
+}
+
+fn arm_slices() -> Vec<Slice> {
+    vec![
+        Slice::new(Arch::Arm64, 0..0x1000),
+        Slice::new(Arch::Arm64e, 0x1000..0x2000),
+        Slice::new(Arch::Arm64eX1, 0x2000..0x3000),
+    ]
+}
+
+fn ab_hits(slices: &[Slice], index: usize) -> Scan {
+    let start = slices[index].range.start;
+    hits(&[("a", start + 0x10), ("b", start + 0x20)])
+}
+
+#[test]
+fn each_slice_resolves_through_its_serving_variant_only() {
+    let family = scope(ARM64_FAMILY, Area::Whole);
+    let subtype = exact(Arch::Arm64eX1);
+    let slices = arm_slices();
+    let p = patch_of("p", vec![tagged(family, "a", A), tagged(subtype, "b", B)]);
+    let (result, calls) = run(&[p], &slices, false, |_, index| ab_hits(&slices, index));
+    let resolved = ok(result);
+
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("p", Arch::Arm64, applied(1)),
+            entry("p", Arch::Arm64e, applied(1)),
+            entry("p", Arch::Arm64eX1, applied(1)),
+        ]
+    );
+    assert_eq!(writes(&resolved), vec![(0x10, A), (0x1010, A), (0x2020, B)]);
+    assert_eq!(
+        calls,
+        vec![
+            (ptr::from_ref(family), vec![0, 1]),
+            (ptr::from_ref(subtype), vec![2]),
+        ]
+    );
+}
+
+#[test]
+fn declaration_order_does_not_change_the_serving_variant() {
+    let family = scope(ARM64_FAMILY, Area::Whole);
+    let subtype = exact(Arch::Arm64eX1);
+    let slices = arm_slices();
+    let p = patch_of("p", vec![tagged(subtype, "b", B), tagged(family, "a", A)]);
+    let (result, calls) = run(&[p], &slices, false, |_, index| ab_hits(&slices, index));
+    let resolved = ok(result);
+
+    assert_eq!(writes(&resolved), vec![(0x10, A), (0x1010, A), (0x2020, B)]);
+    assert_eq!(resolved.report.entries.len(), 3);
+    let mut scanned: Vec<_> = calls.into_iter().map(|(_, indices)| indices).collect();
+    scanned.sort();
+    assert_eq!(scanned, vec![vec![0, 1], vec![2]]);
+}
+
+#[test]
+fn variants_hitting_one_offset_with_different_bytes_do_not_overlap_when_one_serves() {
+    let family = scope(ARM64_FAMILY, Area::Whole);
+    let subtype = exact(Arch::Arm64e);
+    let slices = vec![Slice::new(Arch::Arm64e, 0..0x1000)];
+    let p = patch_of("p", vec![tagged(family, "a", A), tagged(subtype, "b", B)]);
+    let (result, _) = run(&[p], &slices, false, |_, _| {
+        hits(&[("a", 0x10), ("b", 0x10)])
+    });
+    let resolved = ok(result);
+    assert_eq!(writes(&resolved), vec![(0x10, B)]);
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64e, applied(1))]
+    );
+}
+
+#[test]
+fn a_scope_serving_no_slice_is_not_scanned_even_though_it_selects_one() {
+    let cases: [(&str, Select, Select); 3] = [
+        (
+            "family under exact",
+            ARM64_FAMILY,
+            Select::Exact(Arch::Arm64e),
+        ),
+        ("any under exact", Select::Any, Select::Exact(Arch::Arm64e)),
+        ("any under family", Select::Any, ARM64_FAMILY),
+    ];
+    for (case, shadowed, serving) in cases {
+        let under = scope(shadowed, Area::Whole);
+        let over = scope(serving, Area::Whole);
+        let slices = vec![Slice::new(Arch::Arm64e, 0..0x1000)];
+        let p = patch_of("p", vec![tagged(under, "a", A), tagged(over, "b", B)]);
+        let (result, calls) = run(&[p], &slices, false, |scope, index| {
+            assert!(
+                ptr::eq(scope, over),
+                "{case}: the shadowed scope was scanned"
+            );
+            ab_hits(&slices, index)
+        });
+        let resolved = ok(result);
+        assert_eq!(calls, vec![(ptr::from_ref(over), vec![0])], "{case}");
+        assert_eq!(writes(&resolved), vec![(0x20, B)], "{case}");
+    }
+}
+
+#[test]
+fn a_scope_is_scanned_on_the_union_of_the_slices_its_variants_serve_across_patches() {
+    let shared = scope(ARM64_FAMILY, Area::Whole);
+    let subtype = exact(Arch::Arm64e);
+    let slices = vec![
+        Slice::new(Arch::Arm64, 0..0x1000),
+        Slice::new(Arch::Arm64e, 0x1000..0x2000),
+    ];
+    let narrowed = patch_of(
+        "narrowed",
+        vec![tagged(shared, "a", A), tagged(subtype, "b", B)],
+    );
+    let whole = patch_of("whole", vec![tagged(shared, "a", A)]);
+
+    let (result, calls) = run(&[narrowed], &slices, false, |_, index| {
+        ab_hits(&slices, index)
+    });
+    ok(result);
+    assert_eq!(
+        calls,
+        vec![
+            (ptr::from_ref(shared), vec![0]),
+            (ptr::from_ref(subtype), vec![1]),
+        ]
+    );
+
+    let (result, calls) = run(&[narrowed, whole], &slices, false, |_, index| {
+        ab_hits(&slices, index)
+    });
+    ok(result);
+    assert_eq!(
+        calls,
+        vec![
+            (ptr::from_ref(shared), vec![0, 1]),
+            (ptr::from_ref(subtype), vec![1]),
+        ]
+    );
+}
+
+#[test]
+fn a_slice_no_variant_selects_gets_no_entry_and_no_error() {
+    let only = exact(Arch::Arm64e);
+    let slices = arm_slices();
+    let p = patch_of(
+        "p",
+        vec![tagged(only, "a", A), tagged(exact(Arch::X86_64h), "b", B)],
+    );
+    let (result, calls) = run(&[p], &slices, false, |_, index| ab_hits(&slices, index));
+    let resolved = ok(result);
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64e, applied(1))]
+    );
+    assert_eq!(writes(&resolved), vec![(0x1010, A)]);
+    assert_eq!(calls, vec![(ptr::from_ref(only), vec![1])]);
+}
+
+#[test]
+fn patch_whose_variants_select_no_slice_is_not_applicable_and_scans_nothing() {
+    let p = patch_of(
+        "p",
+        vec![
+            tagged(exact(Arch::X86_64h), "a", A),
+            tagged(scope(X86_64_FAMILY, Area::Whole), "b", B),
+        ],
+    );
+    let (result, calls) = run(&[p], &thin(), false, |_, _| unreachable!());
+    assert_eq!(
+        errors(result),
+        vec![error("p", None, PatchErrorKind::NotApplicable)]
+    );
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn shadowed_variant_errors_are_never_raised() {
+    let strict = Sig {
+        matches: Matches::Exactly(5),
+        data: A,
+        ..variant(scope(ARM64_FAMILY, Area::Whole), "a")
+    };
+    let p = patch_of(
+        "p",
+        vec![strict.into(), tagged(exact(Arch::Arm64e), "b", B)],
+    );
+    let slices = vec![Slice::new(Arch::Arm64e, 0..0x1000)];
+    let (result, _) = run(&[p], &slices, false, |_, index| ab_hits(&slices, index));
+    ok(result);
+}
+
+#[test]
+fn a_failing_serving_variant_does_not_fall_back_to_the_family_one() {
+    let strict = Sig {
+        matches: Matches::Exactly(2),
+        data: B,
+        ..variant(exact(Arch::Arm64eX1), "b")
+    };
+    let slices = arm_slices();
+    let p = patch_of(
+        "p",
+        vec![
+            tagged(scope(ARM64_FAMILY, Area::Whole), "a", A),
+            strict.into(),
+        ],
+    );
+    let (result, _) = run(&[p], &slices, false, |_, index| ab_hits(&slices, index));
+    assert_eq!(
+        errors(result),
+        vec![error(
+            "p",
+            Some(Arch::Arm64eX1),
+            PatchErrorKind::MatchCount {
+                expected: Matches::Exactly(2),
+                found: 1
+            }
+        )]
+    );
+}
+
+#[test]
+fn skip_applies_to_the_serving_variant_and_does_not_fall_back() {
+    let slices = vec![Slice::new(Arch::Arm64e, 0..0x1000)];
+    let p = patch_of(
+        "p",
+        vec![
+            tagged(scope(ARM64_FAMILY, Area::Whole), "a", A),
+            tagged(exact(Arch::Arm64e), "absent", B),
+        ],
+    );
+    let (result, _) = run(&[p], &slices, true, |_, index| ab_hits(&slices, index));
+    let resolved = ok(result);
+    assert_eq!(
+        resolved.report.entries,
+        vec![entry("p", Arch::Arm64e, Status::Skipped)]
+    );
+    assert!(resolved.writes.is_empty());
+}
+
+#[test]
+fn a_missing_area_of_the_serving_variant_is_reported_on_its_slice_only() {
+    let family = scope(ARM64_FAMILY, Area::Whole);
+    let subtype = scope(
+        Select::Exact(Arch::Arm64eX1),
+        Area::Places(&[Place::Segment("__TEXT")]),
+    );
+    let slices = arm_slices();
+    let p = patch_of("p", vec![tagged(family, "a", A), tagged(subtype, "b", B)]);
+    let (result, _) = run(&[p], &slices, false, |scope, index| {
+        if ptr::eq(scope, subtype) {
+            Scan::Missing
+        } else {
+            ab_hits(&slices, index)
+        }
+    });
+    assert_eq!(
+        errors(result),
+        vec![error(
+            "p",
+            Some(Arch::Arm64eX1),
+            PatchErrorKind::ScopeMissing {
+                scope: "__TEXT".to_owned()
+            }
+        )]
+    );
+}
+
+#[test]
+fn address_variants_serve_by_specificity_through_their_own_slice_map() {
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let (first, second) = (slices[0].range.start as u64, slices[1].range.start as u64);
+    let p = patch_of(
+        "p",
+        vec![
+            selecting(at(0x42, &[1]), Select::Family(Family::Arm64)),
+            selecting(at(BYTRA + 0x10, &[2]), Select::Exact(Arch::Arm64)),
+            selecting(at(BASE + 0x100, &[3]), Select::Any),
+        ],
+    );
+    let resolved = ok(only_address(&[p], &bytes, &slices));
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("p", Arch::Arm64, applied(1)),
+            entry("p", Arch::X86_64, applied(1)),
+        ]
+    );
+    assert_eq!(
+        writes(&resolved),
+        vec![(first + 0x3010, &[2][..]), (second + 0x100, &[3][..])]
+    );
+}
+
+#[test]
+fn signature_and_address_variants_of_one_patch_serve_different_slices() {
+    let (bytes, slices) = mapped_fat(&[], &[]);
+    let (first, second) = (slices[0].range.start as u64, slices[1].range.start as u64);
+    let family = scope(Select::Family(Family::X86_64), Area::Whole);
+    let p = patch_of(
+        "p",
+        vec![
+            selecting(at(BYTRA + 0x10, &[2]), Select::Family(Family::Arm64)),
+            tagged(family, "a", A),
+        ],
+    );
+    let (result, calls) = run_on(&[p], &slices, &bytes, false, |_, index| {
+        hits(&[("a", slices[index].range.start + 0x30)])
+    });
+    let resolved = ok(result);
+    assert_eq!(calls, vec![(ptr::from_ref(family), vec![1])]);
+    assert_eq!(
+        writes(&resolved),
+        vec![(first + 0x3010, &[2][..]), (second + 0x30, A)]
+    );
+}
+
+#[test]
+fn expect_and_already_applied_are_judged_by_the_serving_variant() {
+    let (bytes, slices) = mapped_fat(&[], &[(0x1000, &[9])]);
+    let first = slices[0].range.start as u64;
+    let p = patch_of(
+        "p",
+        vec![
+            expecting(selecting(at(BASE + 0x1000, &[1]), Select::Any), &[0]),
+            expecting(
+                selecting(at(BASE + 0x1000, &[9]), Select::Exact(Arch::X86_64)),
+                &[0],
+            ),
+        ],
+    );
+    let resolved = ok(only_address(&[p], &bytes, &slices));
+    assert_eq!(
+        resolved.report.entries,
+        vec![
+            entry("p", Arch::Arm64, applied(1)),
+            entry("p", Arch::X86_64, Status::AlreadyApplied),
+        ]
+    );
+    assert_eq!(writes(&resolved), vec![(first + 0x1000, &[1][..])]);
 }

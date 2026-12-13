@@ -1,4 +1,4 @@
-use std::{ops::Range, path::PathBuf};
+use std::{fmt, ops::Range, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -16,6 +16,11 @@ pub(crate) struct Settings {
 pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
+    pub(crate) variants: Vec<VariantDef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VariantDef {
     pub(crate) arch: Option<Arch>,
     pub(crate) locator: Locator,
     pub(crate) content: Content,
@@ -63,6 +68,24 @@ pub(crate) enum Arch {
     Arm64e,
     Arm64eX1,
     X86_64h,
+}
+
+impl Arch {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Arch::Arm64 => "arm64",
+            Arch::X86_64 => "x86_64",
+            Arch::Arm64e => "arm64e",
+            Arch::Arm64eX1 => "arm64e.x1",
+            Arch::X86_64h => "x86_64h",
+        }
+    }
+}
+
+impl fmt::Display for Arch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

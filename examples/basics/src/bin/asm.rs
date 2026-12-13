@@ -8,7 +8,7 @@ mod patches {
     bytra::include_patches!();
 }
 
-const TRIAL: [&Patch; 2] = [patches::TRIAL_DAYS_ARM64, patches::TRIAL_DAYS_X86_64];
+const TRIAL: [&Patch; 1] = [patches::TRIAL_DAYS];
 
 fn main() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

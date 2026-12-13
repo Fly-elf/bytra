@@ -60,11 +60,7 @@ pub(super) fn resolve(
     for patch in patches {
         let mut applicable = false;
         for (index, slice) in slices.iter().enumerate() {
-            let variants = patch
-                .variants
-                .iter()
-                .filter(|variant| selects(variant.select, slice.arch));
-            for variant in variants {
+            if let Some(variant) = serving(patch.variants, slice.arch) {
                 applicable = true;
                 let scan = match variant.locator {
                     Locator::Signature { scope, .. } => Some(lookup(&scanned, scope, index)),
@@ -294,6 +290,17 @@ fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
     })
 }
 
+fn serving(variants: &'static [Variant], arch: Arch) -> Option<&'static Variant> {
+    variants
+        .iter()
+        .filter(|variant| selects(variant.select, arch))
+        .max_by_key(|variant| match variant.select {
+            Select::Any => 0,
+            Select::Family(_) => 1,
+            Select::Exact(_) => 2,
+        })
+}
+
 fn selects(select: Select, arch: Arch) -> bool {
     match select {
         Select::Any => true,
@@ -302,7 +309,7 @@ fn selects(select: Select, arch: Arch) -> bool {
     }
 }
 
-// One `scan` call per distinct scope, in order of first use; a scope that selects no slice is not scanned.
+// One `scan` call per distinct scope, in order of first use; a scope no serving variant uses is not scanned.
 fn scan_scopes(
     patches: &[&Patch],
     slices: &[Slice],
@@ -324,7 +331,14 @@ fn scan_scopes(
         let selected: Vec<usize> = slices
             .iter()
             .enumerate()
-            .filter(|(_, slice)| selects(scope.select, slice.arch))
+            .filter(|(_, slice)| {
+                patches.iter().any(|patch| {
+                    serving(patch.variants, slice.arch).is_some_and(|variant| {
+                        matches!(variant.locator,
+                            Locator::Signature { scope: used, .. } if ptr::eq(used, scope))
+                    })
+                })
+            })
             .map(|(index, _)| index)
             .collect();
         let results = if selected.is_empty() {

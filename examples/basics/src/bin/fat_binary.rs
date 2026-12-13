@@ -8,11 +8,9 @@ mod patches {
     bytra::include_patches!();
 }
 
-const ALL: [&Patch; 6] = [
-    patches::MORE_RETRIES_ARM64,
-    patches::MORE_RETRIES_X86_64,
-    patches::NO_UPDATE_CHECK_ARM64,
-    patches::NO_UPDATE_CHECK_X86_64,
+const ALL: [&Patch; 4] = [
+    patches::MORE_RETRIES,
+    patches::NO_UPDATE_CHECK,
     patches::GREETING,
     patches::LEGACY_BANNER,
 ];
@@ -22,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     let app = dir.path().join("demo");
     fs::copy(concat!(env!("OUT_DIR"), "/demo"), &app)?;
 
-    // A patch runs on every slice its `arch` selects; the report has one entry per patch and slice.
+    // A patch runs on every slice it has a variant for; the report has one entry per patch and slice.
     let report = Patcher::target(&app).apply(ALL)?;
     for entry in report.entries() {
         println!(

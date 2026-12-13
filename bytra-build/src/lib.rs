@@ -160,7 +160,8 @@
 //! ## Writing the bytes as assembly
 //!
 //! `asm` replaces `data`: the code is assembled when the build script runs, and its bytes are
-//! written like `data`. It needs `arch`, to know the instruction set.
+//! written like `data`. It needs `arch`, or an [arch variant](#arch-variants), to know the
+//! instruction set.
 //!
 //! ```toml
 //! [trial-days-arm64]
@@ -260,7 +261,72 @@
 //! | `"x86_64"` | every x86-64 slice: x86_64, x86_64h |
 //! | `"arm64e"`, `"arm64e.x1"`, `"x86_64h"` | only slices of that subtype |
 //!
-//! `asm` and `address` need an `arch`.
+//! `asm` and `address` need an `arch`, or an [arch variant](#arch-variants).
+//!
+//! With variants, each slice is served by the most specific variant that selects it, a subtype over
+//! its family, and by no other. With `[protocol-magic.arm64]` and `[protocol-magic."arm64e.x1"]`,
+//! as in [Arch variants](#arch-variants):
+//!
+//! | Slice | Served by |
+//! |---|---|
+//! | arm64, arm64e | `arm64` |
+//! | arm64e.x1 | `arm64e.x1` |
+//! | x86_64, x86_64h | none: left alone |
+//!
+//! A patch that serves no slice of the target fails with [`PatchErrorKind::NotApplicable`] when
+//! the patches are applied.
+//!
+//! ## Arch variants
+//!
+//! One patch, one constant, a different recipe per architecture. A `[name.<arch>]` sub-table is a
+//! variant; the keys written on the patch itself are shared by every variant.
+//!
+//! ```toml
+//! [verbose-logs]
+//! description = "log_is_verbose() always returns true"   # on the patch only
+//! segment = "__TEXT,__text"                              # shared: every variant gets it
+//!
+//! [verbose-logs.arm64]                                   # applies to arm64 slices only
+//! signature = "08 ?? ?? ?? 08 ?? ?? 39 1F 05 00 71"
+//! asm = '''
+//! mov w0, #1
+//! ret
+//! '''
+//!
+//! [verbose-logs.x86_64]                                  # applies to x86-64 slices only
+//! signature = "55 48 89 E5 0F B6 47 ?? 3C 01"
+//! asm = '''
+//! mov eax, 1
+//! ret
+//! '''
+//! ```
+//!
+//! A variant's own keys replace the shared ones of the same name, key by key. An empty variant is
+//! the shared keys alone. A subtype is quoted, since a bare dot would nest tables:
+//!
+//! ```toml
+//! [protocol-magic]
+//! segment = "__TEXT,__const"
+//! signature = { u32 = 0xac3e0002 }
+//! data = { u32 = 0xac3e0003 }
+//! matches = 2                         # shared default
+//!
+//! [protocol-magic.arm64]              # nothing of its own: the shared keys as they are
+//!
+//! [protocol-magic."arm64e.x1"]        # quoted: unquoted, the dot nests tables
+//! matches = 1                         # replaces the shared `matches`
+//! ```
+//!
+//! | Rule | |
+//! |---|---|
+//! | variant name | an `arch` value: `arm64`, `x86_64`, `arm64e`, `"arm64e.x1"`, `x86_64h`; any other table is an error |
+//! | each variant | the shared keys with its own on top, and must be a valid patch with `arch` set to its name: `signature` or `address`, `data` or `asm`, and the usual exclusions |
+//! | locator | a shared `signature` with a variant `address` fails; so does a shared `segment`, `offset`, `matches` or `skip_unmatched` with a variant `address`, at the shared key |
+//! | `arch` | not allowed on the patch or in a variant: the names are the arches |
+//! | `description` | on the patch only |
+//! | applies to | only the arches listed: `verbose-logs` above leaves a slice of another arch alone |
+//!
+//! Errors in a variant name it, as in [Errors](#errors).
 //!
 //! ## Where to search
 //!
@@ -367,16 +433,17 @@
 //! | Key | Required | Value | Default |
 //! |---|---|---|---|
 //! | `signature` | one of `signature`, `address` | hex, `'"text"'`, `'/regex/'`, `"@file.yar"`, `"@file.yar::rule"`, or a table: `hex`, `text`, `regex`, `u32`, `u64`, `rule`, `file` | |
-//! | `address` | one of `signature`, `address` | virtual address: integer or `"0x…"` string; needs `arch`; excludes `signature`, `segment`, `offset`, `matches`, `skip_unmatched` | |
+//! | `address` | one of `signature`, `address` | virtual address: integer or `"0x…"` string; needs `arch` or a variant; excludes `signature`, `segment`, `offset`, `matches`, `skip_unmatched` | |
 //! | `data` | one of `data`, `asm` | hex bytes (`"90 90"`), `"@file"`, or a table: `hex`, `text`, `u32`, `u64`, `file` | |
 //! | `expect` | no | as `data`: the bytes that must be at each write before it is made | |
-//! | `asm` | one of `data`, `asm` | assembly source, `"@file.s"` or `{ file }`; needs `arch` | |
+//! | `asm` | one of `data`, `asm` | assembly source, `"@file.s"` or `{ file }`; needs `arch` or a variant | |
 //! | `offset` | no | integer, or string `"0x10"`, `"-0x10"` | `0` |
-//! | `arch` | no | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
+//! | `arch` | no; not with variants | `"arm64"`, `"arm64e"`, `"arm64e.x1"`, `"x86_64"`, `"x86_64h"` | every slice |
 //! | `segment` | no | `"SEGMENT"`, `"SEGMENT,section"`, or an array of them | whole slice |
 //! | `matches` | no | `"all"`, `"first"` or integer ≥ 1 | `"all"` |
 //! | `skip_unmatched` | no | `true` or `false` | `false` |
-//! | `description` | no | string | |
+//! | `description` | no; on the patch only | string | |
+//! | `[name.<arch>]` | no | an [arch variant](#arch-variants): `arm64`, `x86_64`, `arm64e`, `"arm64e.x1"` or `x86_64h`, holding any of the keys above but `arch` and `description` | |
 //!
 //! Any other key is an error. Above the first patch the file may set `rules` and `data`, see
 //! [Files](#files).
@@ -419,6 +486,30 @@
 //! patches.toml:3:1: `address` needs `arch`
 //! patches.toml:4:1: `address` excludes `offset`
 //! patches.toml:8:2: missing `signature` or `address`
+//! ```
+//!
+//! In an [arch variant](#arch-variants), an error that comes from combining the shared keys with
+//! the variant's names the variant:
+//!
+//! ```toml
+//! [client-limit]
+//! signature = "1F FD 00 71"             # shared by the variants
+//! data = "1F 01 01 71"
+//!
+//! [client-limit.arm64]
+//! address = 0x100004a3c
+//!
+//! [client-limit.x86_64]
+//! arch = "x86_64"
+//!
+//! [client-limit.armv7]
+//! signature = "00 00"
+//! ```
+//!
+//! ```text
+//! patches.toml:11:15: `armv7` is not an arch variant: use `arm64`, `x86_64`, `arm64e`, `"arm64e.x1"` or `x86_64h`
+//! patches.toml:6:1: `signature` and `address` exclude each other (variant `arm64`)
+//! patches.toml:9:1: a variant takes its arch from its name: remove `arch`
 //! ```
 //!
 //! The files the patches name are read only once the patch file itself is valid. Their problems
@@ -518,6 +609,11 @@
     "/bytra/enum.PatchErrorKind.html#variant.ExpectMismatch"
 )]
 #![doc = concat!(
+    "[`PatchErrorKind::NotApplicable`]: https://docs.rs/bytra/",
+    env!("CARGO_PKG_VERSION"),
+    "/bytra/enum.PatchErrorKind.html#variant.NotApplicable"
+)]
+#![doc = concat!(
     "[`include_patches!`]: https://docs.rs/bytra/",
     env!("CARGO_PKG_VERSION"),
     "/bytra/macro.include_patches.html"
@@ -549,7 +645,7 @@ mod config {
 
     pub(crate) use model::{
         Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned,
-        Value,
+        Value, VariantDef,
     };
     pub(crate) use parse::parse;
 }
