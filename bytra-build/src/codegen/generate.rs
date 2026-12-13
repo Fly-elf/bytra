@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use log::trace;
-use proc_macro2::{Ident, Literal, TokenStream};
+use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{format_ident, quote};
 
 use super::{
@@ -57,13 +57,12 @@ fn patch_idents(patches: &[Patch], composites: &[Composite]) -> Result<Vec<Ident
         .chain(composites.iter().map(|composite| composite.name.as_str()))
         .collect();
     let private = |index: usize| patches.get(index).is_some_and(|patch| !patch.public);
-    let mut idents = Vec::with_capacity(names.len());
+    let mut slots: Vec<Option<Ident>> = vec![None; names.len()];
     let mut errors = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
 
     for (index, &name) in names.iter().enumerate() {
         if private(index) {
-            idents.push(format_ident!("__LEAF_{index}"));
             continue;
         }
         let Some(ident) = identifier(name) else {
@@ -84,11 +83,23 @@ fn patch_idents(patches: &[Patch], composites: &[Composite]) -> Result<Vec<Ident
             continue;
         }
         seen.insert(ident.to_string(), index);
-        idents.push(ident);
+        slots[index] = Some(ident);
+    }
+
+    for (index, slot) in slots.iter_mut().enumerate() {
+        if !private(index) {
+            continue;
+        }
+        let mut text = format!("__LEAF_{index}");
+        while seen.contains_key(&text) {
+            text.push('_');
+        }
+        seen.insert(text.clone(), index);
+        *slot = Some(Ident::new(&text, Span::call_site()));
     }
 
     if errors.is_empty() {
-        Ok(idents)
+        Ok(slots.into_iter().flatten().collect())
     } else {
         Err(errors)
     }
