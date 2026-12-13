@@ -11,7 +11,7 @@
 //! ```
 #![allow(dead_code, reason = "each test binary uses a part of the builders")]
 
-use bytra::__private::{Area, Locator, Scope, Select, Variant, leaf};
+use bytra::__private::{Area, Locator, Scope, Select, Variant, group, leaf};
 use bytra::{Matches, Patch};
 
 /// Rule identifier `single` and `Spec::variant` give the one rule of their scope.
@@ -68,6 +68,11 @@ pub fn patch(name: &'static str, variants: Vec<Variant>) -> &'static Patch {
 /// A `Patch` by value, for `Vec<Patch>` and `&Patch` arguments.
 pub fn owned(name: &'static str, variants: Vec<Variant>) -> Patch {
     leaf(name, Vec::leak(variants))
+}
+
+/// A composite of `leaves`, the way generated code makes one.
+pub fn composite(name: &'static str, leaves: &[&'static Patch]) -> &'static Patch {
+    Box::leak(Box::new(group(name, Vec::leak(leaves.to_vec()))))
 }
 
 /// One variant: a signature, the bytes to write and how to select where.

@@ -6,6 +6,8 @@ use crate::macho::Arch;
 /// shows up here only, as [`Status::Skipped`]. Applying a patch that sets `expect` a second time
 /// shows [`Status::AlreadyApplied`].
 ///
+/// A composite has no entries of its own: its children appear, each under its own name.
+///
 /// # Examples
 ///
 /// ```no_run

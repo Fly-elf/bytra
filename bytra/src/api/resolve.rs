@@ -4,6 +4,7 @@ use std::ptr;
 
 use log::{debug, warn};
 
+use super::patch::Body;
 use super::private::{Area, Locator, Place, Scope, Select, Variant};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
@@ -42,18 +43,15 @@ struct Pending {
 
 struct Expanded<'p> {
     leaves: Vec<Leaf<'p>>,
-    #[expect(dead_code, reason = "skeleton")]
     groups: Vec<Group<'p>>,
 }
 
 struct Leaf<'p> {
     patch: &'p Patch,
     variants: &'static [Variant],
-    #[expect(dead_code, reason = "skeleton")]
     direct: bool,
 }
 
-#[expect(dead_code, reason = "skeleton")]
 struct Group<'p> {
     patch: &'p Patch,
     leaves: Vec<usize>,
@@ -77,7 +75,8 @@ pub(super) fn resolve(
     let scanned = scan_scopes(&expanded.leaves, slices, &mut scan);
     let mut outcome = Outcome::default();
 
-    for leaf in &expanded.leaves {
+    let mut served = vec![false; expanded.leaves.len()];
+    for (position, leaf) in expanded.leaves.iter().enumerate() {
         let patch = leaf.patch;
         let mut applicable = false;
         for (index, slice) in slices.iter().enumerate() {
@@ -98,21 +97,89 @@ pub(super) fn resolve(
                 );
             }
         }
-        if !applicable {
+        served[position] = applicable;
+        if applicable {
+            continue;
+        }
+        if leaf.direct {
             debug!("{}: not applicable, no slice selected", patch.name);
             outcome.errors.push(PatchError {
                 patch: patch.name,
                 arch: None,
                 kind: PatchErrorKind::NotApplicable,
             });
+        } else if let Some(group) = expanded
+            .groups
+            .iter()
+            .find(|group| group.leaves.contains(&position))
+        {
+            debug!(
+                "{}: not applicable, skipped in {}",
+                patch.name, group.patch.name
+            );
         }
     }
-    finish(outcome)
+    let unserved = expanded
+        .groups
+        .iter()
+        .filter(|group| !group.leaves.iter().any(|&leaf| served[leaf]))
+        .map(|group| {
+            debug!(
+                "{}: not applicable, no leaf selects a slice",
+                group.patch.name
+            );
+            PatchError {
+                patch: group.patch.name,
+                arch: None,
+                kind: PatchErrorKind::NotApplicable,
+            }
+        });
+    finish(outcome, unserved)
 }
 
-#[expect(unused_variables, reason = "skeleton")]
 fn expand<'p>(patches: &[&'p Patch]) -> Expanded<'p> {
-    todo!()
+    let mut leaves: Vec<Leaf<'p>> = Vec::new();
+    let mut groups = Vec::new();
+    for &patch in patches {
+        match &patch.body {
+            Body::Leaf(variants) => {
+                let index = intern(&mut leaves, patch, variants);
+                leaves[index].direct = true;
+            }
+            Body::Group(children) => {
+                let mut indices = Vec::with_capacity(children.len());
+                for &child in *children {
+                    let Body::Leaf(variants) = &child.body else {
+                        unreachable!("a group holds leaves only");
+                    };
+                    let index = intern(&mut leaves, child, variants);
+                    if !indices.contains(&index) {
+                        indices.push(index);
+                    }
+                }
+                groups.push(Group {
+                    patch,
+                    leaves: indices,
+                });
+            }
+        }
+    }
+    Expanded { leaves, groups }
+}
+
+// Index of the leaf equal to `patch`, added (not direct) when new.
+fn intern<'p>(leaves: &mut Vec<Leaf<'p>>, patch: &'p Patch, variants: &'static [Variant]) -> usize {
+    leaves
+        .iter()
+        .position(|leaf| leaf.patch == patch)
+        .unwrap_or_else(|| {
+            leaves.push(Leaf {
+                patch,
+                variants,
+                direct: false,
+            });
+            leaves.len() - 1
+        })
 }
 
 fn resolve_variant(
@@ -290,7 +357,10 @@ fn place(
     }
 }
 
-fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
+fn finish(
+    outcome: Outcome,
+    group_errors: impl IntoIterator<Item = PatchError>,
+) -> Result<Resolved, Vec<PatchError>> {
     let Outcome {
         mut errors,
         entries,
@@ -300,6 +370,7 @@ fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
     pending.retain(|write| seen.insert((write.offset, write.bytes)));
     pending.sort_by_key(|write| write.offset);
     errors.extend(overlaps(&pending));
+    errors.extend(group_errors);
 
     if !errors.is_empty() {
         return Err(errors);
