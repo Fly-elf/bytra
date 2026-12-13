@@ -947,6 +947,7 @@ mod config {
 }
 
 mod patch {
+    mod build;
     mod content;
     mod failures;
     mod files;
