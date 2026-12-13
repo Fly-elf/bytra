@@ -72,7 +72,6 @@ impl PatchSet {
         &self.patches
     }
 
-    #[expect(dead_code, reason = "skeleton")]
     pub(crate) fn composites(&self) -> &[Composite] {
         &self.composites
     }

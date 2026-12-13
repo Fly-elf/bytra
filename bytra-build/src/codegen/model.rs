@@ -1,7 +1,6 @@
 pub(crate) struct Module {
     pub(crate) scopes: Vec<Scope>,
     pub(crate) patches: Vec<Patch>,
-    #[expect(dead_code, reason = "skeleton")]
     pub(crate) composites: Vec<Composite>,
 }
 
@@ -44,7 +43,6 @@ pub(crate) struct Patch {
     pub(crate) variants: Vec<Variant>,
 }
 
-#[expect(dead_code, reason = "skeleton")]
 pub(crate) struct Composite {
     pub(crate) name: String,
     pub(crate) description: Option<String>,

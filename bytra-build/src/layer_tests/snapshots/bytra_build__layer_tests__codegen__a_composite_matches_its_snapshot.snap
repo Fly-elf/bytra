@@ -1,0 +1,64 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: source(&module)
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    #[allow(dead_code)]
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+}
+#[allow(dead_code)]
+pub const CLIENT_LIMIT: &::bytra::Patch = &::bytra::__private::leaf(
+    "client_limit",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"\x90",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+#[allow(dead_code)]
+pub const RETRY_LIMIT: &::bytra::Patch = &::bytra::__private::leaf(
+    "retry_limit",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"\x90",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+/// Both limit fixes.
+#[allow(dead_code)]
+pub const HOTFIX: &::bytra::Patch = &::bytra::__private::group(
+    "hotfix",
+    const { &[CLIENT_LIMIT, RETRY_LIMIT] },
+);
+#[allow(dead_code)]
+pub const RETRY_ONLY: &::bytra::Patch = &::bytra::__private::group(
+    "retry_only",
+    const { &[RETRY_LIMIT] },
+);
