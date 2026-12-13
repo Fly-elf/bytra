@@ -398,3 +398,34 @@ fn a_composite_applies_into_an_out_file_and_leaves_the_target_alone() {
     assert_eq!(read(&target), bytes);
     assert_eq!(changed(&bytes, &read(&out)), vec![TEXT, TEXT + 1]);
 }
+
+#[test]
+fn a_composite_failing_not_applicable_comes_after_the_overlaps_too() {
+    let g = composite("g", &[sig_on("x", ARM64_ONLY, 0, &[1])]);
+    let first = sig("a", 0, &[1, 1]);
+    let second = sig("b", 1, &[2, 2]);
+    let run = run(&x86_64(&[TEXT]), [g, first, second]);
+
+    assert_eq!(
+        run.failures(),
+        vec![
+            (
+                "b",
+                Some(Arch::X86_64),
+                PatchErrorKind::Overlap {
+                    other: "a",
+                    offset: TEXT as u64 + 1
+                }
+            ),
+            not_applicable("g"),
+        ]
+    );
+    assert_eq!(run.after, run.before);
+}
+
+#[test]
+fn an_empty_composite_is_not_applicable() {
+    let run = run(&arm64(&[TEXT]), [composite("g", &[])]);
+    assert_eq!(run.failures(), vec![not_applicable("g")]);
+    assert_eq!(run.after, run.before);
+}

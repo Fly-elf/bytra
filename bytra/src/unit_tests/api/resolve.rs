@@ -2750,3 +2750,57 @@ fn identical_writes_of_leaves_of_different_groups_are_merged() {
     assert_eq!(writes(&resolved), vec![(0x10, &[0x90][..])]);
     assert_eq!(resolved.report.entries.len(), 2);
 }
+
+#[test]
+fn a_group_fails_after_the_overlaps_too() {
+    let clash = |name, rule, data| {
+        patch(
+            name,
+            Sig {
+                data,
+                ..variant(any(), rule)
+            },
+        )
+    };
+    let patches = [
+        grp("g", &[arm_only("x")]),
+        clash("a", "a", &[1, 1]),
+        clash("b", "b", &[2, 2]),
+    ];
+    let (result, _) = run(&patches, &x86_thin(), false, |_, _| {
+        hits(&[("a", 0x10), ("b", 0x11)])
+    });
+    assert_eq!(
+        errors(result),
+        vec![
+            error(
+                "b",
+                Some(Arch::X86_64),
+                PatchErrorKind::Overlap {
+                    other: "a",
+                    offset: 0x11
+                }
+            ),
+            error("g", None, PatchErrorKind::NotApplicable),
+        ]
+    );
+}
+
+#[test]
+fn an_empty_group_is_not_applicable() {
+    let (result, calls) = run(&[grp("g", &[])], &thin(), false, |_, _| unreachable!());
+    assert_eq!(
+        errors(result),
+        vec![error("g", None, PatchErrorKind::NotApplicable)]
+    );
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn a_leaf_listed_twice_in_a_group_is_indexed_once() {
+    let g = grp("g", &[plain("a"), plain("a"), plain("b")]);
+    assert_eq!(
+        shape(&expand(&[g])),
+        (vec![("a", false), ("b", false)], vec![("g", vec![0, 1])])
+    );
+}
