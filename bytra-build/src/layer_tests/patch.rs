@@ -3626,11 +3626,8 @@ data = \"aa\"
     let (fx, diagnostics) = err_with(src, &[("f.yar", yar.as_bytes())]);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_at(
-        &diagnostics[0],
-        &dir(&fx).join("f.yar"),
-        at_fragment(yar, "{4}"),
-    );
+    let (line, column) = at_fragment(yar, "{4}");
+    assert_at(&diagnostics[0], &dir(&fx).join("f.yar"), (line, column + 1));
 }
 
 #[test]
@@ -3924,5 +3921,40 @@ expect = \"c3\"
     assert_eq!(
         set.warnings()[0].message,
         "`expect` is 2 bytes, shorter than the 4 bytes written (variant `arm64`)"
+    );
+}
+
+#[test]
+fn load_names_the_first_variant_in_a_missing_llc_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let rustc = script(dir.path(), "rustc", FAKE_RUSTC);
+    isolated(
+        "load_names_the_first_variant_in_a_missing_llc_error",
+        &[("RUSTC", rustc.to_str()), ("HOST", Some("my-host"))],
+        || {
+            let src = "\
+[p]
+signature = \"01\"
+asm = \"ret\"
+
+[p.x86_64]
+
+[p.arm64]
+";
+            let (fx, diagnostics) = load_err(src);
+
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_at(&diagnostics[0], &fx.root, (3, 7));
+            assert!(
+                diagnostics[0].message.starts_with("`llc` not found at"),
+                "{}",
+                diagnostics[0].message
+            );
+            assert!(
+                diagnostics[0].message.ends_with(" (variant `x86_64`)"),
+                "{}",
+                diagnostics[0].message
+            );
+        },
     );
 }

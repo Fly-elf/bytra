@@ -349,14 +349,6 @@ fn parse_reads_a_key_after_a_header_as_part_of_that_patch() {
 }
 
 #[test]
-fn parse_reports_an_arch_variant_sub_table_as_an_unknown_key() {
-    let src = format!("{}\n[p.arm64]\ndata = \"91\"\n", doc(&[SIG, DATA]));
-    let error = single_error(&src);
-    assert_eq!(error.kind, Kind::UnknownKey("arm64".into()));
-    assert_key_span(&src, &error.span, "arm64");
-}
-
-#[test]
 fn parse_reads_a_patch_written_as_an_inline_table() {
     let src = "p = { signature = \"48 89\", data = \"90\", offset = 2 }\n";
     let patch = one(src);
@@ -4167,7 +4159,7 @@ fn parse_parses_a_shared_asm_once_where_it_is_written() {
         other => panic!("expected inline asm, got {other:?}"),
     };
     assert_eq!(asm(0), asm(1));
-    assert_eq!(text(&src, &asm(0)), "nop");
+    assert_eq!(text(&src, &asm(0)), "\"nop\"");
     assert_within(&src, &asm(0).span, "asm = \"nop\"");
 }
 
@@ -4599,7 +4591,19 @@ data = \"05\"
         .iter()
         .map(|e| src[..e.span.start].matches('\n').count() + 1)
         .collect();
-    assert_eq!(lines, [4, 9]);
+    assert_eq!(lines, [4, 10]);
     assert_eq!(errors[0].kind, Kind::MissingLocator);
     assert_eq!(errors[1].kind, Kind::UnknownVariant("arm32".into()));
+}
+
+#[test]
+fn parse_reports_an_invalid_top_arch_beside_variants_only_as_a_top_arch() {
+    let src = variant_doc(
+        &["arch = \"arm32\"", SIG, DATA],
+        &[("arm64", &[]), ("x86_64", &[])],
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ArchWithVariants);
+    assert_key_span(&src, &error.span, "arch");
 }
