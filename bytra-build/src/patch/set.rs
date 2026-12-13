@@ -3,7 +3,7 @@ use std::{mem, path::PathBuf};
 use log::{debug, trace};
 
 use super::content::{self, AsmStub};
-use super::failures::{Failures, at};
+use super::failures::Failures;
 use super::files::Files;
 use super::names::{self, Leaf};
 use super::place::Places;
@@ -292,7 +292,7 @@ impl<'a> Build<'a> {
             let variant = &patch.variants[variant];
             let expect = variant.expect.as_ref().map_or(0, Vec::len);
             if expect < variant.data.len() {
-                self.warnings.push(at(
+                self.warnings.push(Diagnostic::at(
                     location,
                     format!(
                         "`expect` is {expect} bytes, shorter than the {} bytes written{}",

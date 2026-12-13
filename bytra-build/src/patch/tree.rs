@@ -7,7 +7,6 @@ use std::{
 
 use log::debug;
 
-use super::failures::at;
 use super::files::Files;
 use super::place::{Places, locate};
 use crate::config::{
@@ -68,12 +67,8 @@ struct Loader {
 }
 
 pub(super) fn load(root: &Path) -> Result<Tree, Vec<Diagnostic>> {
-    let source = fs::read_to_string(root).map_err(|error| {
-        vec![Diagnostic {
-            location: None,
-            message: format!("{}: {error}", root.display()),
-        }]
-    })?;
+    let source = fs::read_to_string(root)
+        .map_err(|error| vec![Diagnostic::unplaced(format!("{}: {error}", root.display()))])?;
     let mut loader = Loader {
         root_dir: normalize(parent(root)),
         ..Loader::default()
@@ -135,7 +130,7 @@ impl Loader {
                 for error in errors {
                     let location = locate(&path, &source, error.span.start);
                     self.diagnostics
-                        .push((index, at(location, error.to_string())));
+                        .push((index, Diagnostic::at(location, error.to_string())));
                 }
                 Config {
                     settings: Settings::default(),
@@ -403,7 +398,7 @@ impl Loader {
         let toml = &self.files[file];
         let location = locate(&toml.path, &toml.source, span.start);
         self.diagnostics
-            .push((file, at(location, error.to_string())));
+            .push((file, Diagnostic::at(location, error.to_string())));
     }
 
     fn display(&self, path: &Path) -> PathBuf {

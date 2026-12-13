@@ -32,6 +32,20 @@ impl fmt::Display for Diagnostic {
 }
 
 impl Diagnostic {
+    pub(crate) fn at(location: Location, message: String) -> Self {
+        Self {
+            location: Some(location),
+            message,
+        }
+    }
+
+    pub(crate) fn unplaced(message: String) -> Self {
+        Self {
+            location: None,
+            message,
+        }
+    }
+
     pub(crate) fn list(diagnostics: &[Diagnostic]) -> String {
         diagnostics
             .iter()
