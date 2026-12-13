@@ -2267,7 +2267,7 @@ fn load_reports_an_inline_rule_without_a_target_pattern_at_its_identifier() {
             "hidden",
         ),
         (
-            "rule hidden { strings: $a = { 01 } private $b = \\\"x\\\" private condition: any of them }",
+            "rule hidden { strings: $a = { 01 } private $b = { 02 } private condition: any of them }",
             "hidden",
         ),
     ];
@@ -2280,6 +2280,20 @@ fn load_reports_an_inline_rule_without_a_target_pattern_at_its_identifier() {
         assert_at(&diagnostics[0], &fx.root, at_fragment(&src, ident));
         assert_eq!(diagnostics[0].message, NO_TARGET, "{rule}");
     }
+}
+
+#[test]
+fn load_reports_an_escaped_inline_rule_without_a_target_pattern_at_the_start_of_the_string() {
+    let src = patch_using(
+        "signature",
+        "{ rule = \"rule hidden { strings: $b = \\\"x\\\" private condition: $b }\" }",
+    );
+
+    let (fx, diagnostics) = err_with(&src, &[]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, at_fragment(&src, "\"rule"));
+    assert_eq!(diagnostics[0].message, NO_TARGET);
 }
 
 #[test]
