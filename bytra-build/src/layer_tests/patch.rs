@@ -4571,7 +4571,7 @@ fn load_does_not_report_a_diamond_as_a_cycle() {
         leaf("a"),
         composite("l", &["a"]),
         composite("r", &["a"]),
-        composite("top", &["l", "r", "l"]),
+        composite("top", &["l", "r"]),
     ]);
     let (_fx, set) = load_ok(&src);
 
@@ -4629,4 +4629,107 @@ fn load_reports_a_foreign_key_of_a_composite_at_the_key() {
         "a composite holds only `description` and `patches`: remove `bogus`"
     );
     assert_at(&diagnostics[0], &fx.root, (7, 1));
+}
+
+#[test]
+fn load_reports_an_empty_string_entry_as_an_unknown_patch() {
+    let src = "[c]\npatches = [\"\"]\n";
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch ``");
+    assert_located(&diagnostics[0], &fx.root, 2, &[12, 13]);
+}
+
+#[test]
+fn load_reports_an_unknown_name_once_however_many_composites_reach_it() {
+    let src = file(&[
+        leaf("a"),
+        composite("inner", &["a", "ghost"]),
+        composite("x", &["inner"]),
+        composite("y", &["inner", "x"]),
+    ]);
+    let (fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "unknown patch `ghost`");
+    assert_at_entry(&diagnostics[0], &fx.root, &src, "inner", "ghost");
+}
+
+#[test]
+fn load_reports_an_unknown_name_once_when_one_list_reaches_a_composite_twice_by_two_paths() {
+    let src = file(&[
+        composite("inner", &["ghost"]),
+        composite("l", &["inner"]),
+        composite("r", &["inner"]),
+        composite("top", &["l", "r"]),
+    ]);
+    let (_fx, diagnostics) = load_err(&src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+}
+
+#[test]
+fn load_still_flattens_when_a_leaf_failed_to_build() {
+    let src = "\
+[good]
+signature = \"01\"
+data = \"02\"
+
+[bad]
+signature = \"4\"
+data = \"02\"
+
+[c]
+patches = [\"good\", \"ghost\"]
+";
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    let unknown = diagnostics
+        .iter()
+        .find(|d| d.message == "unknown patch `ghost`")
+        .unwrap_or_else(|| panic!("no unknown name in {diagnostics:?}"));
+    assert_located(unknown, &fx.root, 10, &[20, 21]);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.location.as_ref().is_some_and(|l| l.line == 6)),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn load_finds_a_leaf_that_failed_to_build_by_its_name() {
+    let src = "\
+[bad]
+signature = \"4\"
+data = \"02\"
+
+[c]
+patches = [\"bad\"]
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert!(
+        diagnostics
+            .iter()
+            .all(|d| !d.message.starts_with("unknown patch")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn load_still_reports_a_cycle_when_a_leaf_failed_to_build() {
+    let src = "\
+[bad]
+signature = \"4\"
+data = \"02\"
+
+[a]
+patches = [\"a\"]
+";
+    let (_fx, diagnostics) = load_err(src);
+
+    assert_eq!(cycles(&diagnostics).len(), 1, "{diagnostics:?}");
 }

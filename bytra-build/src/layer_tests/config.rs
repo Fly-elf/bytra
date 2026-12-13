@@ -4781,9 +4781,15 @@ fn parse_gives_a_document_without_composites_an_empty_composite_list() {
 #[test]
 fn parse_reads_a_table_without_patches_as_a_leaf() {
     let src = "[p]\ndescription = \"just text\"\n";
-    let error = single_error(src);
+    let errors = errs(src);
 
-    assert_eq!(error.kind, Kind::MissingLocator);
+    let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(kinds, [Kind::MissingLocator, Kind::MissingContent]);
+    assert!(
+        errors
+            .iter()
+            .all(|e| !matches!(e.kind, Kind::CompositeKey(_) | Kind::Empty("patches")))
+    );
 }
 
 #[test]
@@ -5074,12 +5080,7 @@ patches = [\"a\", \"a\", \"p.toml::b\", 3]
 ";
     let errors = errs(src);
 
-    let mut kinds: Vec<_> = errors
-        .iter()
-        .map(|e| (e.span.start, e.kind.clone()))
-        .collect();
-    kinds.sort_by_key(|(start, _)| *start);
-    let kinds: Vec<_> = kinds.into_iter().map(|(_, kind)| kind).collect();
+    let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
     assert_eq!(
         kinds,
         [
@@ -5169,4 +5170,77 @@ fn composite_errors_display_their_message_without_a_variant() {
 
         assert_eq!(error.to_string(), message);
     }
+}
+
+#[test]
+fn parse_reports_the_errors_of_one_composite_in_the_file_order_of_their_keys() {
+    let src = "\
+[c]
+patches = [\"a\", \"a\"]
+extra = 1
+description = 2
+";
+    let errors = errs(src);
+
+    let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::ChildTwice("a".into()),
+            Kind::CompositeKey("extra".into()),
+            Kind::WrongType {
+                key: "description",
+                expected: "a string"
+            },
+        ]
+    );
+    let starts: Vec<_> = errors.iter().map(|e| e.span.start).collect();
+    assert!(starts.is_sorted(), "{starts:?}");
+}
+
+#[test]
+fn parse_reports_the_entries_of_one_list_in_list_order() {
+    let src = "[c]\npatches = [true, \"a\", \"x::y\", \"a\", 1]\n";
+    let errors = errs(src);
+
+    let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::WrongType {
+                key: "patches",
+                expected: "an array of patch names"
+            },
+            Kind::ChildPathUnsupported,
+            Kind::ChildTwice("a".into()),
+            Kind::WrongType {
+                key: "patches",
+                expected: "an array of patch names"
+            },
+        ]
+    );
+}
+
+#[test]
+fn parse_reads_an_empty_string_entry_as_a_name() {
+    let composite = composite_of(&composite_doc(&[r#"patches = [""]"#]));
+
+    assert_eq!(child_names(&composite), [""]);
+}
+
+#[test]
+fn parse_reports_a_repeated_empty_string_entry_as_a_repeat() {
+    let (_, error) = composite_error(&[r#"patches = ["", ""]"#]);
+
+    assert_eq!(error.kind, Kind::ChildTwice(String::new()));
+}
+
+#[test]
+fn parse_reports_a_foreign_key_and_an_empty_patches_array_together() {
+    let (src, errors) = composite_errors(&["bogus = 1", "patches = []"]);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].kind, Kind::CompositeKey("bogus".into()));
+    assert_key_span(&src, &errors[0].span, "bogus");
+    assert_eq!(errors[1].kind, Kind::Empty("patches"));
 }
