@@ -778,7 +778,6 @@ mod config {
 }
 
 mod patch {
-    mod composite;
     mod content;
     mod failures;
     mod files;

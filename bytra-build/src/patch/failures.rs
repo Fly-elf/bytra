@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::Path};
 
 use super::files::Files;
+use super::tree::Tree;
 use crate::diagnostic::{Diagnostic, Location};
 
 #[derive(Default)]
@@ -28,17 +29,15 @@ impl Failures {
         self.list.is_empty()
     }
 
-    pub(super) fn finish(self, root: &Path, files: &Files) -> Vec<Diagnostic> {
-        let rank = |path: &Path| {
-            if path == root {
-                0
-            } else {
-                files
-                    .paths()
-                    .position(|file| file == path)
-                    .map_or(0, |i| i + 1)
-            }
-        };
+    // TOML files in tree order first, then the other files in the order they were read.
+    pub(super) fn finish(self, tree: &Tree, files: &Files) -> Vec<Diagnostic> {
+        let order: Vec<&Path> = tree
+            .files
+            .iter()
+            .map(|file| file.path.as_path())
+            .chain(files.paths())
+            .collect();
+        let rank = |path: &Path| order.iter().position(|file| *file == path).unwrap_or(0);
         let mut failures = self.list;
         failures.sort_by_key(|d| {
             d.location
