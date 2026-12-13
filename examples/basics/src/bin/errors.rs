@@ -6,13 +6,12 @@ mod patches {
     bytra::include_patches!();
 }
 
-const ALL: [&Patch; 6] = [
-    patches::MORE_RETRIES_ARM64,
-    patches::MORE_RETRIES_X86_64,
-    patches::NO_UPDATE_CHECK_ARM64,
-    patches::NO_UPDATE_CHECK_X86_64,
+const ALL: [&Patch; 5] = [
+    patches::MORE_RETRIES,
+    patches::NO_UPDATE_CHECK,
     patches::GREETING,
     patches::LEGACY_BANNER,
+    patches::UPDATE_CHECK_ARM64_ONLY,
 ];
 
 fn main() {

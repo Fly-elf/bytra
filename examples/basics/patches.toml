@@ -4,39 +4,45 @@
 rules = "rules"
 data = "data"
 
-# Raise the retry limit from 3 to 10, on arm64 slices only, searched in the code section. `segment` takes a
-# segment ("__TEXT") or one of its sections ("__TEXT,__text").
-[more-retries-arm64]
-description = "Raise the retry limit from 3 to 10 on arm64."
-arch = "arm64"
+# Raise the retry limit from 3 to 10, searched in the code section. `segment` takes a segment ("__TEXT") or
+# one of its sections ("__TEXT,__text"). The recipe differs per architecture, so the patch has variants: the
+# keys here are shared, and each `[name.<arch>]` sub-table adds or overrides keys for that arch. The patch
+# applies only to the arches it lists, and one constant covers fat and thin binaries alike.
+[more-retries]
+description = "Raise the retry limit from 3 to 10."
 segment = "__TEXT,__text"
+
+[more-retries.arm64]
 signature = "60 00 80 52 C0 03 5F D6"   # mov w0, #3 ; ret
 data = "40 01 80 52"                     # mov w0, #10
 matches = 1                              # exactly one match per slice, or apply fails
 
-# The same on x86_64: `offset` skips the opcode and rewrites only the immediate.
-[more-retries-x86_64]
-description = "Raise the retry limit from 3 to 10 on x86_64."
-arch = "x86_64"
-segment = "__TEXT,__text"
+# On x86_64 `offset` skips the opcode and rewrites only the immediate.
+[more-retries.x86_64]
 signature = "B8 03 00 00 00 C3"          # mov eax, 3 ; ret
 offset = 1
 data = "0A"                              # mov eax, 10
 
-# Without `segment` the whole slice is searched.
-[no-update-check-arm64]
-description = "Turn the update check off on arm64."
-arch = "arm64"
+# Without `segment` the whole slice is searched. Braces around a hex signature are optional.
+[no-update-check]
+description = "Turn the update check off."
+
+[no-update-check.arm64]
 signature = "20 00 80 52 C0 03 5F D6"    # mov w0, #1 ; ret
 data = "00 00 80 52"                     # mov w0, #0
 
-# Braces around a hex signature are optional.
-[no-update-check-x86_64]
-description = "Turn the update check off on x86_64."
-arch = "x86_64"
+[no-update-check.x86_64]
 signature = "{ B8 01 00 00 00 C3 }"      # mov eax, 1 ; ret
 offset = 1
 data = "00"                              # mov eax, 0
+
+# A patch with a single recipe for one architecture can say so with `arch` instead of a variant: a target
+# without that arch fails with `NotApplicable`.
+[update-check-arm64-only]
+description = "Turn the update check off on arm64 builds."
+arch = "arm64"
+signature = "20 00 80 52 C0 03 5F D6"    # mov w0, #1 ; ret
+data = "00 00 80 52"                     # mov w0, #0
 
 # A text signature, applied to every slice, searched in the __TEXT segment.
 [greeting]
@@ -54,9 +60,10 @@ skip_unmatched = true
 
 # `asm` writes the bytes as assembly instead of hex: it is assembled at build time with rustup's `llc`
 # (`rustup component add llvm-tools`). Literal multi-line strings keep the code readable.
-[trial-days-arm64]
-description = "Extend the trial from 7 to 30 days on arm64."
-arch = "arm64"
+[trial-days]
+description = "Extend the trial from 7 to 30 days."
+
+[trial-days.arm64]
 signature = "E0 00 80 52 C0 03 5F D6"    # mov w0, #7 ; ret
 asm = '''
 mov w0, #30
@@ -64,9 +71,7 @@ ret
 '''
 
 # x86_64 stubs start in Intel syntax; `.att_syntax` switches this one to AT&T.
-[trial-days-x86_64]
-description = "Extend the trial from 7 to 30 days on x86_64."
-arch = "x86_64"
+[trial-days.x86_64]
 signature = "B8 07 00 00 00 C3"          # mov eax, 7 ; ret
 asm = '''
 .att_syntax
@@ -98,21 +103,18 @@ signature = { u32 = 0xac3e0002 }
 matches = 1
 data = { u32 = 0xac3e0003 }
 
-# `address` names a virtual address instead of searching for bytes; it needs `arch` (the same address maps to
-# different file bytes in each slice) and excludes `signature`, `segment`, `offset`, `matches` and
-# `skip_unmatched`. `expect` is the bytes the patch assumes are there: they must match before it writes. If the
-# bytes already equal `data` the patch is reported as `AlreadyApplied`, so applying twice is harmless.
-# demo/app.c's `max_clients` sits at this address because build.rs links its segment there.
-[client_limit_arm64]
-description = "Raise the client limit from 63 to 64 on arm64."
-arch = "arm64"
+# `address` names a virtual address instead of searching for bytes; the same address maps to different file
+# bytes in each slice, so the arch comes from the variants here. It excludes `signature`, `segment`,
+# `offset`, `matches` and `skip_unmatched`. `expect` is the bytes the patch assumes are there: they must match
+# before it writes. If the bytes already equal `data` the patch is reported as `AlreadyApplied`, so applying
+# twice is harmless. demo/app.c's `max_clients` sits at this address because build.rs links its segment there.
+# Empty variants take the shared keys as they are.
+[client_limit]
+description = "Raise the client limit from 63 to 64."
 address = 0x100100000
 expect = { u32 = 63 }
 data = { u32 = 64 }
 
-[client_limit_x86_64]
-description = "Raise the client limit from 63 to 64 on x86_64."
-arch = "x86_64"
-address = 0x100100000
-expect = { u32 = 63 }
-data = { u32 = 64 }
+[client_limit.arm64]
+
+[client_limit.x86_64]

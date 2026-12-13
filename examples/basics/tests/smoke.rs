@@ -9,9 +9,8 @@ use std::{
 
 use bytra::{Arch, Error, PatchErrorKind, Patcher, Report, Status};
 use patches::{
-    CLIENT_LIMIT_ARM64, CLIENT_LIMIT_X86_64, GREETING, LEGACY_BANNER, MORE_RETRIES_ARM64,
-    MORE_RETRIES_X86_64, NO_UPDATE_CHECK_ARM64, NO_UPDATE_CHECK_X86_64, PROTOCOL_MAGIC,
-    RELEASE_BANNER, TRIAL_DAYS_ARM64, TRIAL_DAYS_X86_64, UPDATE_SERVER,
+    CLIENT_LIMIT, GREETING, LEGACY_BANNER, MORE_RETRIES, NO_UPDATE_CHECK, PROTOCOL_MAGIC,
+    RELEASE_BANNER, TRIAL_DAYS, UPDATE_CHECK_ARM64_ONLY, UPDATE_SERVER,
 };
 use tempfile::TempDir;
 
@@ -135,23 +134,16 @@ fn the_fat_demo_takes_every_showcase_patch_in_each_slice() {
     assert_runs(&demo.path, "x86_64", ORIGINAL_OUTPUT);
 
     let report = Patcher::target(&demo.path)
-        .apply([
-            MORE_RETRIES_ARM64,
-            MORE_RETRIES_X86_64,
-            NO_UPDATE_CHECK_ARM64,
-            NO_UPDATE_CHECK_X86_64,
-            GREETING,
-            LEGACY_BANNER,
-        ])
+        .apply([MORE_RETRIES, NO_UPDATE_CHECK, GREETING, LEGACY_BANNER])
         .expect("apply the showcase patches");
 
     assert_eq!(
         entries(&report),
         [
-            ("more-retries-arm64", Arch::Arm64, applied()),
-            ("more-retries-x86_64", Arch::X86_64, applied()),
-            ("no-update-check-arm64", Arch::Arm64, applied()),
-            ("no-update-check-x86_64", Arch::X86_64, applied()),
+            ("more-retries", Arch::X86_64, applied()),
+            ("more-retries", Arch::Arm64, applied()),
+            ("no-update-check", Arch::X86_64, applied()),
+            ("no-update-check", Arch::Arm64, applied()),
             ("greeting", Arch::X86_64, applied()),
             ("greeting", Arch::Arm64, applied()),
             ("legacy-banner", Arch::X86_64, Status::Skipped),
@@ -170,14 +162,14 @@ fn the_asm_patches_extend_the_trial_in_each_slice() {
     let demo = Demo::copy("demo");
 
     let report = Patcher::target(&demo.path)
-        .apply([TRIAL_DAYS_ARM64, TRIAL_DAYS_X86_64])
+        .apply(TRIAL_DAYS)
         .expect("apply the asm patches");
 
     assert_eq!(
         entries(&report),
         [
-            ("trial-days-arm64", Arch::Arm64, applied()),
-            ("trial-days-x86_64", Arch::X86_64, applied()),
+            ("trial-days", Arch::X86_64, applied()),
+            ("trial-days", Arch::Arm64, applied()),
         ]
     );
     assert_ne!(fs::read(&demo.path).unwrap(), demo.original);
@@ -216,7 +208,7 @@ fn the_typed_value_patches_rewrite_the_strings_and_the_constant_in_each_slice() 
 #[test]
 fn the_address_patches_raise_the_client_limit_and_are_then_already_applied() {
     let demo = Demo::copy("demo");
-    let limits = [CLIENT_LIMIT_ARM64, CLIENT_LIMIT_X86_64];
+    let limits = CLIENT_LIMIT;
 
     let first = Patcher::target(&demo.path)
         .apply(limits)
@@ -224,8 +216,8 @@ fn the_address_patches_raise_the_client_limit_and_are_then_already_applied() {
     assert_eq!(
         entries(&first),
         [
-            ("client_limit_arm64", Arch::Arm64, applied()),
-            ("client_limit_x86_64", Arch::X86_64, applied()),
+            ("client_limit", Arch::X86_64, applied()),
+            ("client_limit", Arch::Arm64, applied()),
         ]
     );
     let patched = fs::read(&demo.path).unwrap();
@@ -237,8 +229,8 @@ fn the_address_patches_raise_the_client_limit_and_are_then_already_applied() {
     assert_eq!(
         entries(&second),
         [
-            ("client_limit_arm64", Arch::Arm64, Status::AlreadyApplied),
-            ("client_limit_x86_64", Arch::X86_64, Status::AlreadyApplied),
+            ("client_limit", Arch::X86_64, Status::AlreadyApplied),
+            ("client_limit", Arch::Arm64, Status::AlreadyApplied),
         ]
     );
     assert_eq!(fs::read(&demo.path).unwrap(), patched);
@@ -254,19 +246,14 @@ fn the_arm64_demo_takes_its_own_patches_and_the_shared_ones() {
     assert_runs(&demo.path, "arm64", ORIGINAL_OUTPUT);
 
     let report = Patcher::target(&demo.path)
-        .apply([
-            MORE_RETRIES_ARM64,
-            NO_UPDATE_CHECK_ARM64,
-            GREETING,
-            LEGACY_BANNER,
-        ])
+        .apply([MORE_RETRIES, NO_UPDATE_CHECK, GREETING, LEGACY_BANNER])
         .expect("apply the arm64 patches");
 
     assert_eq!(
         entries(&report),
         [
-            ("more-retries-arm64", Arch::Arm64, applied()),
-            ("no-update-check-arm64", Arch::Arm64, applied()),
+            ("more-retries", Arch::Arm64, applied()),
+            ("no-update-check", Arch::Arm64, applied()),
             ("greeting", Arch::Arm64, applied()),
             ("legacy-banner", Arch::Arm64, Status::Skipped),
         ]
@@ -282,19 +269,14 @@ fn the_x86_64_demo_takes_its_own_patches_and_the_shared_ones() {
     assert_runs(&demo.path, "x86_64", ORIGINAL_OUTPUT);
 
     let report = Patcher::target(&demo.path)
-        .apply([
-            MORE_RETRIES_X86_64,
-            NO_UPDATE_CHECK_X86_64,
-            GREETING,
-            LEGACY_BANNER,
-        ])
+        .apply([MORE_RETRIES, NO_UPDATE_CHECK, GREETING, LEGACY_BANNER])
         .expect("apply the x86_64 patches");
 
     assert_eq!(
         entries(&report),
         [
-            ("more-retries-x86_64", Arch::X86_64, applied()),
-            ("no-update-check-x86_64", Arch::X86_64, applied()),
+            ("more-retries", Arch::X86_64, applied()),
+            ("no-update-check", Arch::X86_64, applied()),
             ("greeting", Arch::X86_64, applied()),
             ("legacy-banner", Arch::X86_64, Status::Skipped),
         ]
@@ -305,57 +287,33 @@ fn the_x86_64_demo_takes_its_own_patches_and_the_shared_ones() {
 }
 
 #[test]
-fn a_thin_demo_refuses_the_other_archs_patches_and_stays_untouched() {
-    let cases = [
-        (
-            "demo_arm64",
-            [
-                (MORE_RETRIES_X86_64, "more-retries-x86_64"),
-                (NO_UPDATE_CHECK_X86_64, "no-update-check-x86_64"),
-            ],
-        ),
-        (
-            "demo_x86_64",
-            [
-                (MORE_RETRIES_ARM64, "more-retries-arm64"),
-                (NO_UPDATE_CHECK_ARM64, "no-update-check-arm64"),
-            ],
-        ),
-    ];
-    for (name, foreign) in cases {
-        let demo = Demo::copy(name);
+fn a_thin_demo_refuses_a_patch_for_another_arch_and_stays_untouched() {
+    let demo = Demo::copy("demo_x86_64");
 
-        let error = Patcher::target(&demo.path)
-            .apply(
-                foreign
-                    .map(|(patch, _)| patch)
-                    .into_iter()
-                    .chain([GREETING]),
-            )
-            .expect_err("the other arch's patches have no slice here");
+    let error = Patcher::target(&demo.path)
+        .apply([UPDATE_CHECK_ARM64_ONLY, GREETING])
+        .expect_err("the arm64-only patch has no slice here");
 
-        let Error::Patches(errors) = error else {
-            panic!("{name}: expected Error::Patches, got {error:?}");
-        };
-        let failed: Vec<_> = errors
-            .iter()
-            .map(|e| (e.patch, e.arch, e.kind.clone()))
-            .collect();
-        let expected: Vec<_> = foreign
-            .iter()
-            .map(|&(_, patch)| (patch, None, PatchErrorKind::NotApplicable))
-            .collect();
-        assert_eq!(failed, expected, "{name}");
-        assert_eq!(
-            errors[0].to_string(),
-            format!(
-                "{}: no slice of the target matches the patch's arch",
-                foreign[0].1
-            ),
-            "{name}"
-        );
-        assert_eq!(fs::read(&demo.path).unwrap(), demo.original, "{name}");
-    }
+    let Error::Patches(errors) = error else {
+        panic!("expected Error::Patches, got {error:?}");
+    };
+    let failed: Vec<_> = errors
+        .iter()
+        .map(|e| (e.patch, e.arch, e.kind.clone()))
+        .collect();
+    assert_eq!(
+        failed,
+        [(
+            "update-check-arm64-only",
+            None,
+            PatchErrorKind::NotApplicable
+        )]
+    );
+    assert_eq!(
+        errors[0].to_string(),
+        "update-check-arm64-only: no slice of the target matches the patch's arch"
+    );
+    assert_eq!(fs::read(&demo.path).unwrap(), demo.original);
 }
 
 #[test]
