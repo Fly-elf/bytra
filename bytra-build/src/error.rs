@@ -109,13 +109,10 @@ pub(crate) enum ConfigErrorKind {
     ArchInVariant,
     #[error("`description` belongs to the patch, not to a variant")]
     DescriptionInVariant,
-    #[expect(dead_code, reason = "skeleton")]
     #[error("a composite holds only `description` and `patches`: remove `{0}`")]
     CompositeKey(String),
-    #[expect(dead_code, reason = "skeleton")]
     #[error("`patches` lists `{0}` twice")]
     ChildTwice(String),
-    #[expect(dead_code, reason = "skeleton")]
     #[error("patches from other files (`file.toml::patch`) are not supported yet")]
     ChildPathUnsupported,
 }
@@ -190,7 +187,6 @@ pub(crate) enum AsmErrorKind {
     LeavesSection,
 }
 
-#[expect(dead_code, reason = "skeleton")]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CompositeError {
     #[error("unknown patch `{0}`")]
