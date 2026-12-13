@@ -1,8 +1,8 @@
 use std::{ops::Range, path::PathBuf};
 
 use crate::config::{
-    Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
-    VariantDef, parse,
+    Arch, CompositeDef, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature,
+    Spanned, Value, VariantDef, parse,
 };
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
@@ -4606,4 +4606,567 @@ fn parse_reports_an_invalid_top_arch_beside_variants_only_as_a_top_arch() {
 
     assert_eq!(error.kind, Kind::ArchWithVariants);
     assert_key_span(&src, &error.span, "arch");
+}
+
+fn composite_doc(lines: &[&str]) -> String {
+    format!("[c]\n{}\n", lines.join("\n"))
+}
+
+fn composite_of(src: &str) -> CompositeDef {
+    let mut config = ok(src);
+    assert!(config.patches.is_empty(), "leaves of {src:?}");
+    assert_eq!(config.composites.len(), 1, "composites of {src:?}");
+    config.composites.remove(0)
+}
+
+fn child_names(composite: &CompositeDef) -> Vec<&str> {
+    composite
+        .children
+        .iter()
+        .map(|child| child.value.as_str())
+        .collect()
+}
+
+fn composite_errors(lines: &[&str]) -> (String, Vec<ConfigError>) {
+    let src = composite_doc(lines);
+    let errors = errs(&src);
+    (src, errors)
+}
+
+fn composite_error(lines: &[&str]) -> (String, ConfigError) {
+    let src = composite_doc(lines);
+    let error = single_error(&src);
+    (src, error)
+}
+
+#[test]
+fn parse_reads_a_composite_with_its_children_in_list_order() {
+    let src = composite_doc(&[r#"patches = ["zeta", "alpha", "mid"]"#]);
+    let composite = composite_of(&src);
+
+    assert_eq!(composite.name.value, "c");
+    assert_key_span(&src, &composite.name.span, "c");
+    assert_eq!(composite.description, None);
+    assert_eq!(child_names(&composite), ["zeta", "alpha", "mid"]);
+    for child in &composite.children {
+        assert_value_span(&src, &child.span, &format!("\"{}\"", child.value));
+    }
+}
+
+#[test]
+fn parse_reads_a_composite_description() {
+    let src = composite_doc(&[r#"description = "Both fixes""#, r#"patches = ["a"]"#]);
+    let composite = composite_of(&src);
+
+    assert_eq!(composite.description.as_deref(), Some("Both fixes"));
+    assert_eq!(child_names(&composite), ["a"]);
+}
+
+#[test]
+fn parse_reads_a_description_after_the_patches_key() {
+    let src = composite_doc(&[r#"patches = ["a"]"#, r#"description = "late""#]);
+    let composite = composite_of(&src);
+
+    assert_eq!(composite.description.as_deref(), Some("late"));
+}
+
+#[test]
+fn parse_reads_a_multiline_patches_array_with_a_trailing_comma_and_comments() {
+    let src = "[c]\npatches = [\n    \"a\", # first\n    \"b\",\n    \"c\",\n]\n";
+    let composite = composite_of(src);
+
+    assert_eq!(child_names(&composite), ["a", "b", "c"]);
+    assert_value_span(src, &composite.children[1].span, "\"b\"");
+    assert_value_span(src, &composite.children[2].span, "\"c\"");
+}
+
+#[test]
+fn parse_reads_a_composite_with_a_single_child() {
+    let composite = composite_of(&composite_doc(&[r#"patches = ["only"]"#]));
+
+    assert_eq!(child_names(&composite), ["only"]);
+}
+
+#[test]
+fn parse_reads_a_composite_with_dashes_in_the_name_and_children() {
+    let src = "[hot-fix_1]\npatches = [\"no-op_1\", \"retry-limit\"]\n";
+    let composite = composite_of(src);
+
+    assert_eq!(composite.name.value, "hot-fix_1");
+    assert_eq!(child_names(&composite), ["no-op_1", "retry-limit"]);
+}
+
+#[test]
+fn parse_reads_a_composite_written_as_an_inline_table() {
+    let src = "c = { description = \"d\", patches = [\"a\", \"b\"] }\n";
+    let composite = composite_of(src);
+
+    assert_eq!(composite.name.value, "c");
+    assert_key_span(src, &composite.name.span, "c");
+    assert_eq!(composite.description.as_deref(), Some("d"));
+    assert_eq!(child_names(&composite), ["a", "b"]);
+}
+
+#[test]
+fn parse_keeps_the_spans_of_children_with_multibyte_text_around_them() {
+    let src = "[c]\ndescription = \"caffè ☕\"\npatches = [\"é_a\", \"b\"]\n";
+    let composite = composite_of(src);
+
+    assert_eq!(composite.description.as_deref(), Some("caffè ☕"));
+    assert_value_span(src, &composite.children[0].span, "\"é_a\"");
+    assert_value_span(src, &composite.children[1].span, "\"b\"");
+}
+
+#[test]
+fn parse_does_not_check_that_a_child_exists_or_that_composites_nest_sanely() {
+    let src = "[a]\npatches = [\"a\", \"missing\", \"b\"]\n\n[b]\npatches = [\"a\"]\n";
+    let config = ok(src);
+
+    assert!(config.patches.is_empty());
+    assert_eq!(config.composites.len(), 2);
+    assert_eq!(child_names(&config.composites[0]), ["a", "missing", "b"]);
+}
+
+#[test]
+fn parse_returns_composites_apart_from_patches_each_in_file_order() {
+    let src = "\
+[leaf_one]
+signature = \"01\"
+data = \"02\"
+
+[zeta]
+patches = [\"leaf_one\"]
+
+[leaf_two]
+signature = \"03\"
+data = \"04\"
+
+[alpha]
+description = \"second composite\"
+patches = [\"zeta\", \"leaf_two\"]
+
+[leaf_three]
+signature = \"05\"
+data = \"06\"
+";
+    let config = ok(src);
+
+    let leaves: Vec<_> = config
+        .patches
+        .iter()
+        .map(|p| p.name.value.as_str())
+        .collect();
+    assert_eq!(leaves, ["leaf_one", "leaf_two", "leaf_three"]);
+    let composites: Vec<_> = config
+        .composites
+        .iter()
+        .map(|c| c.name.value.as_str())
+        .collect();
+    assert_eq!(composites, ["zeta", "alpha"]);
+    for composite in &config.composites {
+        assert_eq!(text(src, &composite.name), composite.name.value);
+    }
+    assert_eq!(
+        config.composites[1].description.as_deref(),
+        Some("second composite")
+    );
+}
+
+#[test]
+fn parse_gives_a_document_without_composites_an_empty_composite_list() {
+    assert!(ok(&doc(&[SIG, DATA])).composites.is_empty());
+    assert!(ok("").composites.is_empty());
+}
+
+#[test]
+fn parse_reads_a_table_without_patches_as_a_leaf() {
+    let src = "[p]\ndescription = \"just text\"\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::MissingLocator);
+}
+
+#[test]
+fn parse_reads_a_table_with_patches_beside_settings_in_the_same_file() {
+    let src = "rules = \"rules.yar\"\ndata = \"blobs\"\n\n[c]\npatches = [\"a\"]\n";
+    let config = ok(src);
+
+    assert_eq!(config.composites.len(), 1);
+    assert!(config.settings.rules.is_some());
+    assert!(config.settings.data.is_some());
+}
+
+#[test]
+fn parse_reports_a_reserved_name_before_reading_it_as_a_composite() {
+    for name in ["rules", "data", "include"] {
+        let src = format!("[{name}]\npatches = [\"a\"]\n");
+        let error = single_error(&src);
+
+        assert_eq!(error.kind, Kind::ReservedName(name.into()), "[{name}]");
+        assert_eq!(error.span, table_key(&src, name), "[{name}]");
+    }
+}
+
+#[test]
+fn parse_does_not_read_a_top_level_patches_key_as_a_composite() {
+    let src = "patches = [\"a\"]\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::NotATable("patches".into()));
+    assert_key_span(src, &error.span, "patches");
+}
+
+#[test]
+fn parse_reports_every_foreign_key_of_a_composite_at_its_key() {
+    let (src, errors) = composite_errors(&[
+        r#"patches = ["a"]"#,
+        r#"signature = "48""#,
+        r#"data = "90""#,
+        "bogus = 1",
+        "arch = \"arm64\"",
+    ]);
+
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    for (error, key) in errors.iter().zip(["signature", "data", "bogus", "arch"]) {
+        assert_eq!(error.kind, Kind::CompositeKey(key.into()), "{key}");
+        assert_key_span(&src, &error.span, key);
+        assert_eq!(error.variant, None, "{key}");
+    }
+}
+
+#[test]
+fn parse_reports_a_foreign_key_that_comes_before_patches() {
+    let (src, error) = composite_error(&["signature = \"48\"", r#"patches = ["a"]"#]);
+
+    assert_eq!(error.kind, Kind::CompositeKey("signature".into()));
+    assert_key_span(&src, &error.span, "signature");
+}
+
+#[test]
+fn parse_reports_a_sub_table_of_a_composite_as_a_foreign_key() {
+    let src = "[c]\npatches = [\"a\"]\n\n[c.arm64]\ndata = \"90\"\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::CompositeKey("arm64".into()));
+    assert_key_span(src, &error.span, "arm64");
+    assert_eq!(error.variant, None);
+}
+
+#[test]
+fn parse_reports_an_inline_table_inside_a_composite_as_a_foreign_key() {
+    let (src, error) = composite_error(&[r#"patches = ["a"]"#, "extra = { x = 1 }"]);
+
+    assert_eq!(error.kind, Kind::CompositeKey("extra".into()));
+    assert_key_span(&src, &error.span, "extra");
+}
+
+#[test]
+fn parse_reports_a_patch_option_that_a_leaf_would_accept_as_a_composite_key() {
+    for key in [
+        "arch",
+        "matches",
+        "offset",
+        "expect",
+        "segment",
+        "skip_unmatched",
+    ] {
+        let line = format!("{key} = 1");
+        let (src, errors) = composite_errors(&[r#"patches = ["a"]"#, &line]);
+
+        assert_eq!(errors.len(), 1, "{key}: {errors:?}");
+        assert_eq!(errors[0].kind, Kind::CompositeKey(key.into()), "{key}");
+        assert_key_span(&src, &errors[0].span, key);
+    }
+}
+
+#[test]
+fn parse_reports_patches_that_is_not_an_array_at_its_value() {
+    let expected = "an array of patch names";
+    let cases = ["\"a\"", "5", "true", "{ a = 1 }", "1.5"];
+    for literal in cases {
+        let line = format!("patches = {literal}");
+        let (src, error) = composite_error(&[&line]);
+
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "patches",
+                expected
+            },
+            "{literal}"
+        );
+        assert_eq!(&src[error.span.clone()], literal, "{literal}");
+        assert_eq!(error.variant, None);
+    }
+}
+
+#[test]
+fn parse_reports_an_entry_that_is_not_a_string_at_the_entry() {
+    let expected = "an array of patch names";
+    for literal in ["1", "true", "[\"b\"]", "{ n = \"b\" }", "2.5"] {
+        let line = format!("patches = [\"a\", {literal}, \"c\"]");
+        let (src, error) = composite_error(&[&line]);
+
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "patches",
+                expected
+            },
+            "{literal}"
+        );
+        assert_eq!(&src[error.span.clone()], literal, "{literal}");
+    }
+}
+
+#[test]
+fn parse_reports_every_entry_that_is_not_a_string() {
+    let (src, errors) = composite_errors(&[r#"patches = [1, "a", true]"#]);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(&src[errors[0].span.clone()], "1");
+    assert_eq!(&src[errors[1].span.clone()], "true");
+    for error in &errors {
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "patches",
+                expected: "an array of patch names"
+            }
+        );
+    }
+}
+
+#[test]
+fn parse_reports_an_empty_patches_array_at_the_array() {
+    let (src, error) = composite_error(&["patches = []"]);
+
+    assert_eq!(error.kind, Kind::Empty("patches"));
+    assert_eq!(&src[error.span.clone()], "[]");
+    assert_eq!(error.variant, None);
+}
+
+#[test]
+fn parse_reports_an_empty_multiline_patches_array() {
+    let src = "[c]\npatches = [\n  # nothing yet\n]\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::Empty("patches"));
+    assert!(
+        src[error.span.clone()].starts_with('['),
+        "{:?}",
+        &src[error.span.clone()]
+    );
+}
+
+#[test]
+fn parse_reports_an_entry_with_a_path_at_the_entry() {
+    let cases = [
+        "other.toml::p",
+        "dir/other.toml::p",
+        "::p",
+        "p::",
+        "a::b::c",
+    ];
+    for entry in cases {
+        let literal = format!("\"{entry}\"");
+        let line = format!("patches = [\"a\", {literal}]");
+        let (src, error) = composite_error(&[&line]);
+
+        assert_eq!(error.kind, Kind::ChildPathUnsupported, "{entry}");
+        assert_value_span(&src, &error.span, &literal);
+        assert_eq!(error.variant, None);
+    }
+}
+
+#[test]
+fn parse_reports_each_entry_with_a_path() {
+    let (src, errors) = composite_errors(&[r#"patches = ["x.toml::a", "b", "y.toml::c"]"#]);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.kind == Kind::ChildPathUnsupported));
+    assert_value_span(&src, &errors[0].span, "\"x.toml::a\"");
+    assert_value_span(&src, &errors[1].span, "\"y.toml::c\"");
+}
+
+#[test]
+fn parse_reports_a_repeated_entry_at_the_later_one() {
+    let src = "[c]\npatches = [\"a\", \"b\", \"a\"]\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ChildTwice("a".into()));
+    let later = src.rfind("\"a\"").unwrap();
+    assert!(
+        error.span == (later..later + 3) || error.span == (later + 1..later + 2),
+        "{:?}",
+        error.span
+    );
+    assert_eq!(error.variant, None);
+}
+
+#[test]
+fn parse_reports_an_entry_repeated_twice_once_per_later_copy() {
+    let src = "[c]\npatches = [\"a\", \"a\", \"a\"]\n";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|e| e.kind == Kind::ChildTwice("a".into()))
+    );
+    assert!(errors[0].span.start < errors[1].span.start);
+    let first_copy = src.find("\"a\"").unwrap();
+    assert!(errors.iter().all(|e| e.span.start > first_copy + 2));
+}
+
+#[test]
+fn parse_reports_each_repeated_name_of_a_list() {
+    let (_, errors) = composite_errors(&[r#"patches = ["a", "b", "b", "a"]"#]);
+
+    let kinds: Vec<_> = errors.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [Kind::ChildTwice("b".into()), Kind::ChildTwice("a".into())]
+    );
+}
+
+#[test]
+fn parse_accepts_names_that_differ_only_by_case_as_distinct_children() {
+    let composite = composite_of(&composite_doc(&[r#"patches = ["a", "A"]"#]));
+
+    assert_eq!(child_names(&composite), ["a", "A"]);
+}
+
+#[test]
+fn parse_accepts_the_same_child_in_two_composites() {
+    let config = ok("[x]\npatches = [\"a\"]\n\n[y]\npatches = [\"a\"]\n");
+
+    assert_eq!(config.composites.len(), 2);
+}
+
+#[test]
+fn parse_reports_a_description_that_is_not_a_string_as_for_a_leaf() {
+    for literal in ["1", "true", "[\"x\"]", "{ t = \"x\" }"] {
+        let line = format!("description = {literal}");
+        let (src, error) = composite_error(&[&line, r#"patches = ["a"]"#]);
+
+        assert_eq!(
+            error.kind,
+            Kind::WrongType {
+                key: "description",
+                expected: "a string"
+            },
+            "{literal}"
+        );
+        assert_within(&src, &error.span, &line);
+        assert_eq!(error.variant, None);
+    }
+}
+
+#[test]
+fn parse_collects_every_error_of_one_composite() {
+    let src = "\
+[c]
+description = 1
+extra = true
+patches = [\"a\", \"a\", \"p.toml::b\", 3]
+";
+    let errors = errs(src);
+
+    let mut kinds: Vec<_> = errors
+        .iter()
+        .map(|e| (e.span.start, e.kind.clone()))
+        .collect();
+    kinds.sort_by_key(|(start, _)| *start);
+    let kinds: Vec<_> = kinds.into_iter().map(|(_, kind)| kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::WrongType {
+                key: "description",
+                expected: "a string"
+            },
+            Kind::CompositeKey("extra".into()),
+            Kind::ChildTwice("a".into()),
+            Kind::ChildPathUnsupported,
+            Kind::WrongType {
+                key: "patches",
+                expected: "an array of patch names"
+            },
+        ]
+    );
+    assert!(errors.iter().all(|e| e.variant.is_none()));
+}
+
+#[test]
+fn parse_collects_the_errors_of_composites_and_leaves_in_file_order() {
+    let src = "\
+[first]
+patches = []
+
+[leaf]
+signature = \"48\"
+
+[second]
+bogus = 1
+patches = [\"a\"]
+
+[third]
+patches = [\"b\", \"b\"]
+";
+    let errors = errs(src);
+
+    let lines: Vec<_> = errors
+        .iter()
+        .map(|e| src[..e.span.start].matches('\n').count() + 1)
+        .collect();
+    assert_eq!(lines, [2, 4, 8, 12]);
+    assert_eq!(errors[0].kind, Kind::Empty("patches"));
+    assert_eq!(errors[1].kind, Kind::MissingContent);
+    assert_eq!(errors[2].kind, Kind::CompositeKey("bogus".into()));
+    assert_eq!(errors[3].kind, Kind::ChildTwice("b".into()));
+}
+
+#[test]
+fn parse_reports_a_composite_error_next_to_a_valid_patch_and_composite() {
+    let src = "\
+[leaf]
+signature = \"48\"
+data = \"90\"
+
+[good]
+patches = [\"leaf\"]
+
+[bad]
+patches = []
+";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::Empty("patches"));
+}
+
+#[test]
+fn composite_errors_display_their_message_without_a_variant() {
+    let cases = [
+        (
+            Kind::CompositeKey("signature".into()),
+            "a composite holds only `description` and `patches`: remove `signature`",
+        ),
+        (Kind::ChildTwice("a".into()), "`patches` lists `a` twice"),
+        (
+            Kind::ChildPathUnsupported,
+            "patches from other files (`file.toml::patch`) are not supported yet",
+        ),
+        (Kind::Empty("patches"), "`patches` must not be empty"),
+    ];
+    for (kind, message) in cases {
+        let error = ConfigError {
+            span: 0..0,
+            kind,
+            variant: None,
+        };
+
+        assert_eq!(error.to_string(), message);
+    }
 }
