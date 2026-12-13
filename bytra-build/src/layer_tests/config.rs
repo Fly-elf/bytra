@@ -5431,7 +5431,7 @@ fn parse_reads_a_rename_target_split_at_the_last_separator() {
 
 #[test]
 fn parse_accepts_a_rename_to_a_name_that_is_not_checked_here() {
-    let (src, includes) = includes_of(r#"[{ "new-name" = "x.toml::p" }, { Ünï = "y.toml::q" }]"#);
+    let (src, includes) = includes_of(r#"[{ "new-name" = "x.toml::p" }, { "Ünï" = "y.toml::q" }]"#);
 
     let (first, _) = rename_entry(&includes[0]);
     let (second, _) = rename_entry(&includes[1]);
@@ -5496,7 +5496,7 @@ patches = [\"p\"]
 
 #[test]
 fn parse_reports_an_include_that_is_not_an_array_at_its_value() {
-    let cases = ["\"a.toml\"", "5", "true", "1.5", "{ a = \"x::p\" }"];
+    let cases = ["\"a.toml\"", "5", "true", "1.5"];
     for literal in cases {
         let (src, error) = include_error(literal);
 
@@ -5666,8 +5666,17 @@ signature = \"48\"
 }
 
 #[test]
-fn parse_reports_an_include_error_when_the_key_comes_after_the_patches() {
-    let src = "[p]\nsignature = \"48\"\ndata = \"90\"\n\ninclude = []\n";
+fn parse_reports_an_include_table_value_as_a_reserved_name() {
+    let src = "include = { a = \"x.toml::p\" }\n\n[p]\nsignature = \"48\"\ndata = \"90\"\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ReservedName("include".into()));
+    assert_key_span(src, &error.span, "include");
+}
+
+#[test]
+fn parse_reports_an_include_error_before_the_first_table() {
+    let src = "include = []\n\n[p]\nsignature = \"48\"\ndata = \"90\"\n";
     let error = single_error(src);
 
     assert_eq!(error.kind, Kind::Empty("include"));
