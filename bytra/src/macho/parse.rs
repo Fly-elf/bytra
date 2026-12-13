@@ -3,6 +3,7 @@ use std::ops::Range;
 use object::Endianness;
 use object::macho::{
     FAT_MAGIC, FAT_MAGIC_64, MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64, MachHeader64,
+    SegmentCommand64,
 };
 use object::read::macho::{FatArch, MachHeader, MachOFatFile, Section as _, Segment as _};
 
@@ -45,8 +46,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Vec<Slice>, Malformed> {
             let (header, endian) = header(data)?;
             let cpu_type = header.cputype(endian).0;
             let cpu_subtype = header.cpusubtype(endian).0;
-            let Some(arch) = Arch::from_cpu(cpu_type, cpu_subtype) else {
-                debug!("dropping slice with unknown cpu {cpu_type:#x}/{cpu_subtype:#x}");
+            let Some(arch) = known_arch(cpu_type, cpu_subtype) else {
                 return Ok(Vec::new());
             };
             debug!("slice {arch} at 0x0, {:#x} bytes", data.len());
@@ -69,8 +69,7 @@ fn fat<A: FatArch>(data: &[u8]) -> Result<Vec<Slice>, Malformed> {
     let mut slices = Vec::new();
     for entry in file.arches() {
         let (cpu_type, cpu_subtype) = (entry.cputype().0, entry.cpusubtype().0);
-        let Some(arch) = Arch::from_cpu(cpu_type, cpu_subtype) else {
-            debug!("dropping slice with unknown cpu {cpu_type:#x}/{cpu_subtype:#x}");
+        let Some(arch) = known_arch(cpu_type, cpu_subtype) else {
             continue;
         };
         let (offset, size) = entry.file_range();
@@ -87,6 +86,14 @@ fn fat<A: FatArch>(data: &[u8]) -> Result<Vec<Slice>, Malformed> {
     }
     slices.sort_by_key(|slice| slice.range.start);
     Ok(slices)
+}
+
+fn known_arch(cpu_type: u32, cpu_subtype: u32) -> Option<Arch> {
+    let arch = Arch::from_cpu(cpu_type, cpu_subtype);
+    if arch.is_none() {
+        debug!("dropping slice with unknown cpu {cpu_type:#x}/{cpu_subtype:#x}");
+    }
+    arch
 }
 
 fn header(data: &[u8]) -> Result<(&MachHeader64<Endianness>, Endianness), Malformed> {
@@ -123,28 +130,7 @@ fn segments(data: &[u8], base: usize) -> Result<Vec<Segment>, Malformed> {
         }
         let range = file_range(base, offset, size, data.len())
             .ok_or_else(|| Malformed(format!("segment `{name}` outside the slice")))?;
-        let headers = segment
-            .sections(endian, section_data)
-            .map_err(|_| Malformed(format!("segment `{name}`: truncated section headers")))?;
-        let mut sections = Vec::new();
-        for entry in segment.section_offsets(endian, headers) {
-            let (section, offset) =
-                entry.map_err(|_| Malformed(format!("segment `{name}`: bad section offsets")))?;
-            let Some((offset, size)) = section.file_range(endian, offset) else {
-                continue;
-            };
-            if size == 0 {
-                continue;
-            }
-            let section_name = self::name(section.name());
-            let range = file_range(base, offset, size, data.len()).ok_or_else(|| {
-                Malformed(format!("section `{name},{section_name}` outside the slice"))
-            })?;
-            sections.push(Section {
-                name: section_name,
-                range,
-            });
-        }
+        let sections = sections(segment, endian, section_data, &name, base, data.len())?;
         segments.push(Segment {
             name,
             vmaddr: segment.vmaddr(endian),
@@ -153,6 +139,43 @@ fn segments(data: &[u8], base: usize) -> Result<Vec<Segment>, Malformed> {
         });
     }
     Ok(segments)
+}
+
+fn sections(
+    segment: &SegmentCommand64<Endianness>,
+    endian: Endianness,
+    section_data: &[u8],
+    segment_name: &str,
+    base: usize,
+    len: usize,
+) -> Result<Vec<Section>, Malformed> {
+    let headers = segment.sections(endian, section_data).map_err(|_| {
+        Malformed(format!(
+            "segment `{segment_name}`: truncated section headers"
+        ))
+    })?;
+    let mut sections = Vec::new();
+    for entry in segment.section_offsets(endian, headers) {
+        let (section, offset) = entry
+            .map_err(|_| Malformed(format!("segment `{segment_name}`: bad section offsets")))?;
+        let Some((offset, size)) = section.file_range(endian, offset) else {
+            continue;
+        };
+        if size == 0 {
+            continue;
+        }
+        let section_name = name(section.name());
+        let range = file_range(base, offset, size, len).ok_or_else(|| {
+            Malformed(format!(
+                "section `{segment_name},{section_name}` outside the slice"
+            ))
+        })?;
+        sections.push(Section {
+            name: section_name,
+            range,
+        });
+    }
+    Ok(sections)
 }
 
 fn file_range(base: usize, offset: u64, size: u64, len: usize) -> Option<Range<usize>> {

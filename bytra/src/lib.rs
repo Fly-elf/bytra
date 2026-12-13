@@ -104,6 +104,7 @@ mod api {
     pub mod private;
     mod report;
     mod resolve;
+    mod search;
 
     pub use patch::{Matches, Patch};
     pub use patcher::Patcher;

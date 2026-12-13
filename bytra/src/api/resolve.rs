@@ -5,7 +5,7 @@ use std::ptr;
 use log::{debug, warn};
 
 use super::patch::Body;
-use super::private::{Area, Locator, Place, Scope, Select, Variant};
+use super::private::{Locator, Scope, Variant};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
@@ -72,42 +72,23 @@ pub(super) fn resolve(
     mut scan: impl FnMut(&Scope, &[usize]) -> Vec<Scan>,
 ) -> Result<Resolved, Vec<PatchError>> {
     let expanded = expand(patches);
-    let scanned = scan_scopes(&expanded.leaves, slices, &mut scan);
-    let mut outcome = Outcome::default();
+    let mut resolver = Resolver {
+        bytes,
+        skip_unmatched,
+        scanned: scan_scopes(&expanded.leaves, slices, &mut scan),
+        outcome: Outcome::default(),
+    };
 
     let mut served = vec![false; expanded.leaves.len()];
     for (position, leaf) in expanded.leaves.iter().enumerate() {
-        let patch = leaf.patch;
-        let mut applicable = false;
-        for (index, slice) in slices.iter().enumerate() {
-            if let Some(variant) = serving(leaf.variants, slice.arch) {
-                applicable = true;
-                let scan = match variant.locator {
-                    Locator::Signature { scope, .. } => Some(lookup(&scanned, scope, index)),
-                    Locator::Address(_) => None,
-                };
-                resolve_variant(
-                    &mut outcome,
-                    patch,
-                    slice,
-                    variant,
-                    scan,
-                    bytes,
-                    skip_unmatched,
-                );
-            }
-        }
-        served[position] = applicable;
-        if applicable {
+        served[position] = resolver.leaf(leaf, slices);
+        if served[position] {
             continue;
         }
+        let patch = leaf.patch;
         if leaf.direct {
             debug!("{}: not applicable, no slice selected", patch.name);
-            outcome.errors.push(PatchError {
-                patch: patch.name,
-                arch: None,
-                kind: PatchErrorKind::NotApplicable,
-            });
+            resolver.outcome.errors.push(not_applicable(patch.name));
         } else if let Some(group) = expanded
             .groups
             .iter()
@@ -128,13 +109,9 @@ pub(super) fn resolve(
                 "{}: not applicable, no leaf selects a slice",
                 group.patch.name
             );
-            PatchError {
-                patch: group.patch.name,
-                arch: None,
-                kind: PatchErrorKind::NotApplicable,
-            }
+            not_applicable(group.patch.name)
         });
-    finish(outcome, unserved)
+    finish(resolver.outcome, unserved)
 }
 
 fn expand<'p>(patches: &[&'p Patch]) -> Expanded<'p> {
@@ -182,154 +159,213 @@ fn intern<'p>(leaves: &mut Vec<Leaf<'p>>, patch: &'p Patch, variants: &'static [
         })
 }
 
-fn resolve_variant(
-    outcome: &mut Outcome,
-    patch: &Patch,
-    slice: &Slice,
-    variant: &Variant,
-    scan: Option<&Scan>,
-    bytes: &[u8],
+struct Resolver<'s> {
+    bytes: &'s [u8],
     skip_unmatched: bool,
-) {
-    let fail = |kind| PatchError {
-        patch: patch.name,
-        arch: Some(slice.arch),
-        kind,
-    };
-    let (starts, segment) = match variant.locator {
-        Locator::Signature {
+    scanned: Vec<Scanned>,
+    outcome: Outcome,
+}
+
+impl Resolver<'_> {
+    // Whether any slice is served by a variant of `leaf`; each served slice is resolved.
+    fn leaf(&mut self, leaf: &Leaf<'_>, slices: &[Slice]) -> bool {
+        let mut applicable = false;
+        for (index, slice) in slices.iter().enumerate() {
+            if let Some(variant) = serving(leaf.variants, slice.arch) {
+                applicable = true;
+                self.variant(leaf.patch, index, slice, variant);
+            }
+        }
+        applicable
+    }
+
+    fn variant(&mut self, patch: &Patch, index: usize, slice: &Slice, variant: &Variant) {
+        let (starts, segment) = match variant.locator {
+            Locator::Signature { .. } => {
+                let Some(starts) = self.signature_starts(patch, index, slice, &variant.locator)
+                else {
+                    return;
+                };
+                (starts, None)
+            }
+            Locator::Address(address) => {
+                let Some((start, segment)) = self.address_start(patch, slice, address) else {
+                    return;
+                };
+                (vec![start], Some(segment))
+            }
+        };
+        self.place_all(patch, slice, variant, starts, segment);
+    }
+
+    // The write starts of a signature locator, or `None` once the slice is reported.
+    fn signature_starts(
+        &mut self,
+        patch: &Patch,
+        index: usize,
+        slice: &Slice,
+        locator: &Locator,
+    ) -> Option<Vec<i64>> {
+        let Locator::Signature {
             scope,
             rule,
             offset,
             matches,
             skip_unmatched: own_skip,
-        } => {
-            let scan = scan.expect("a signature variant is scanned");
-            let hits = match scan {
-                Scan::Hits(hits) => hits,
-                Scan::Missing => {
-                    debug!(
-                        "{} on {}: scope absent from the slice",
-                        patch.name, slice.arch
-                    );
-                    outcome.errors.push(fail(PatchErrorKind::ScopeMissing {
-                        scope: area_text(&scope.area),
-                    }));
-                    return;
-                }
-            };
-            let mut offsets: Vec<usize> = hits
-                .iter()
-                .filter(|hit| hit.rule == rule)
-                .map(|hit| hit.offset)
-                .collect();
-            offsets.sort_unstable();
-            offsets.dedup();
-            let found = offsets.len();
+        } = *locator
+        else {
+            unreachable!("a signature locator");
+        };
+        let Scan::Hits(hits) = lookup(&self.scanned, scope, index) else {
             debug!(
-                "{} on {}: {found} hits, expected {matches:?}",
+                "{} on {}: scope absent from the slice",
                 patch.name, slice.arch
             );
-            if found == 0 && (skip_unmatched || own_skip) {
-                debug!("{} on {}: skipped, no match", patch.name, slice.arch);
-                outcome.entries.push(Entry {
-                    patch: patch.name,
-                    arch: slice.arch,
-                    status: Status::Skipped,
-                });
-                return;
-            }
-            let satisfied = found > 0
-                && match matches {
-                    Matches::Exactly(count) => found == count,
-                    Matches::All | Matches::First => true,
-                };
-            if !satisfied {
-                outcome.errors.push(fail(PatchErrorKind::MatchCount {
-                    expected: matches,
-                    found,
-                }));
-                return;
-            }
-            if matches == Matches::First {
-                offsets.truncate(1);
-            }
-            let starts: Vec<i64> = offsets
+            let kind = PatchErrorKind::ScopeMissing {
+                scope: scope.area.label(),
+            };
+            self.outcome.errors.push(failure(patch, slice.arch, kind));
+            return None;
+        };
+        let mut offsets: Vec<usize> = hits
+            .iter()
+            .filter(|hit| hit.rule == rule)
+            .map(|hit| hit.offset)
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        let found = offsets.len();
+        debug!(
+            "{} on {}: {found} hits, expected {matches:?}",
+            patch.name, slice.arch
+        );
+        if found == 0 && (self.skip_unmatched || own_skip) {
+            debug!("{} on {}: skipped, no match", patch.name, slice.arch);
+            self.outcome.entries.push(Entry {
+                patch: patch.name,
+                arch: slice.arch,
+                status: Status::Skipped,
+            });
+            return None;
+        }
+        let satisfied = found > 0
+            && match matches {
+                Matches::Exactly(count) => found == count,
+                Matches::All | Matches::First => true,
+            };
+        if !satisfied {
+            let kind = PatchErrorKind::MatchCount {
+                expected: matches,
+                found,
+            };
+            self.outcome.errors.push(failure(patch, slice.arch, kind));
+            return None;
+        }
+        if matches == Matches::First {
+            offsets.truncate(1);
+        }
+        Some(
+            offsets
                 .into_iter()
-                .map(|hit| {
-                    i64::try_from(hit)
-                        .unwrap_or(i64::MAX)
-                        .saturating_add(offset)
-                })
-                .collect();
-            (starts, None)
-        }
-        Locator::Address(address) => {
-            let Some(mapped) = slice.map(address) else {
-                debug!(
-                    "{} on {}: address {address:#x} not in a segment's file bytes",
-                    patch.name, slice.arch
-                );
-                outcome
-                    .errors
-                    .push(fail(PatchErrorKind::Unmapped { address }));
-                return;
-            };
-            debug!(
-                "{} on {}: address {address:#x} at file offset {:#x}",
-                patch.name, slice.arch, mapped.offset
-            );
-            let start = i64::try_from(mapped.offset).unwrap_or(i64::MAX);
-            (vec![start], Some((address, mapped.segment)))
-        }
-    };
+                .map(|hit| signed(hit).saturating_add(offset))
+                .collect(),
+        )
+    }
 
-    let mut kept = 0;
-    let mut failed = false;
-    for start in starts {
-        match place(variant, start, &slice.range, bytes) {
-            Ok(Some(range)) => {
-                if let Some((address, segment)) = &segment
-                    && range.end > segment.end
-                {
-                    warn!(
-                        "{} on {}: write at address {address:#x} leaves its segment",
-                        patch.name, slice.arch
-                    );
-                }
-                kept += 1;
-                outcome.pending.push(Pending {
-                    order: outcome.pending.len(),
-                    patch: patch.name,
-                    arch: slice.arch,
-                    offset: wide(range.start),
-                    end: wide(range.end),
-                    bytes: variant.data,
-                });
-            }
-            Ok(None) => debug!(
-                "{} on {}: already applied at {start:#x}",
+    // The file offset of an address locator and the address with its segment's file range.
+    fn address_start(
+        &mut self,
+        patch: &Patch,
+        slice: &Slice,
+        address: u64,
+    ) -> Option<(i64, (u64, Range<usize>))> {
+        let Some(mapped) = slice.map(address) else {
+            debug!(
+                "{} on {}: address {address:#x} not in a segment's file bytes",
                 patch.name, slice.arch
-            ),
-            Err(kind) => {
-                failed = true;
-                outcome.errors.push(fail(kind));
+            );
+            let kind = PatchErrorKind::Unmapped { address };
+            self.outcome.errors.push(failure(patch, slice.arch, kind));
+            return None;
+        };
+        debug!(
+            "{} on {}: address {address:#x} at file offset {:#x}",
+            patch.name, slice.arch, mapped.offset
+        );
+        Some((signed(mapped.offset), (address, mapped.segment)))
+    }
+
+    fn place_all(
+        &mut self,
+        patch: &Patch,
+        slice: &Slice,
+        variant: &Variant,
+        starts: Vec<i64>,
+        segment: Option<(u64, Range<usize>)>,
+    ) {
+        let mut kept = 0;
+        let mut failed = false;
+        for start in starts {
+            match place(variant, start, &slice.range, self.bytes) {
+                Ok(Some(range)) => {
+                    if let Some((address, segment)) = &segment
+                        && range.end > segment.end
+                    {
+                        warn!(
+                            "{} on {}: write at address {address:#x} leaves its segment",
+                            patch.name, slice.arch
+                        );
+                    }
+                    kept += 1;
+                    self.outcome.pending.push(Pending {
+                        order: self.outcome.pending.len(),
+                        patch: patch.name,
+                        arch: slice.arch,
+                        offset: wide(range.start),
+                        end: wide(range.end),
+                        bytes: variant.data,
+                    });
+                }
+                Ok(None) => debug!(
+                    "{} on {}: already applied at {start:#x}",
+                    patch.name, slice.arch
+                ),
+                Err(kind) => {
+                    failed = true;
+                    self.outcome.errors.push(failure(patch, slice.arch, kind));
+                }
             }
         }
+        if failed {
+            return;
+        }
+        let status = if kept == 0 {
+            Status::AlreadyApplied
+        } else {
+            Status::Applied { matches: kept }
+        };
+        self.outcome.entries.push(Entry {
+            patch: patch.name,
+            arch: slice.arch,
+            status,
+        });
     }
-    if failed {
-        return;
+}
+
+fn not_applicable(name: &'static str) -> PatchError {
+    PatchError {
+        patch: name,
+        arch: None,
+        kind: PatchErrorKind::NotApplicable,
     }
-    let status = if kept == 0 {
-        Status::AlreadyApplied
-    } else {
-        Status::Applied { matches: kept }
-    };
-    outcome.entries.push(Entry {
+}
+
+fn failure(patch: &Patch, arch: Arch, kind: PatchErrorKind) -> PatchError {
+    PatchError {
         patch: patch.name,
-        arch: slice.arch,
-        status,
-    });
+        arch: Some(arch),
+        kind,
+    }
 }
 
 // One write at `start`: its range, or `None` when `expect` finds the content already there.
@@ -391,20 +427,8 @@ fn finish(
 fn serving(variants: &'static [Variant], arch: Arch) -> Option<&'static Variant> {
     variants
         .iter()
-        .filter(|variant| selects(variant.select, arch))
-        .max_by_key(|variant| match variant.select {
-            Select::Any => 0,
-            Select::Family(_) => 1,
-            Select::Exact(_) => 2,
-        })
-}
-
-fn selects(select: Select, arch: Arch) -> bool {
-    match select {
-        Select::Any => true,
-        Select::Family(family) => arch.family() == family,
-        Select::Exact(exact) => arch == exact,
-    }
+        .filter(|variant| variant.select.selects(arch))
+        .max_by_key(|variant| variant.select.rank())
 }
 
 // One `scan` call per distinct scope, in order of first use; a scope no serving variant uses is not scanned.
@@ -417,10 +441,7 @@ fn scan_scopes(
     let scopes = leaves
         .iter()
         .flat_map(|leaf| leaf.variants)
-        .filter_map(|variant| match variant.locator {
-            Locator::Signature { scope, .. } => Some(scope),
-            Locator::Address(_) => None,
-        });
+        .filter_map(|variant| variant.locator.scope());
     for scope in scopes {
         if scanned.iter().any(|done| ptr::eq(done.scope, scope)) {
             continue;
@@ -430,10 +451,9 @@ fn scan_scopes(
             .enumerate()
             .filter(|(_, slice)| {
                 leaves.iter().any(|leaf| {
-                    serving(leaf.variants, slice.arch).is_some_and(|variant| {
-                        matches!(variant.locator,
-                            Locator::Signature { scope: used, .. } if ptr::eq(used, scope))
-                    })
+                    serving(leaf.variants, slice.arch)
+                        .and_then(|variant| variant.locator.scope())
+                        .is_some_and(|used| ptr::eq(used, scope))
                 })
             })
             .map(|(index, _)| index)
@@ -464,25 +484,15 @@ fn lookup<'s>(scanned: &'s [Scanned], scope: &Scope, slice: usize) -> &'s Scan {
     &entry.results[position]
 }
 
-fn area_text(area: &Area) -> String {
-    match area {
-        Area::Whole => "(whole slice)".to_owned(),
-        Area::Places(places) => places
-            .iter()
-            .map(|place| match place {
-                Place::Segment(name) => (*name).to_owned(),
-                Place::Section(segment, section) => format!("{segment},{section}"),
-            })
-            .collect::<Vec<_>>()
-            .join(" | "),
-    }
-}
-
 // `start` is signed: a negative hit-relative offset can reach below the file.
 fn placed(start: i64, len: usize, within: &Range<usize>) -> Option<Range<usize>> {
     let start = usize::try_from(start).ok()?;
     let end = start.checked_add(len)?;
     (within.start <= start && end <= within.end).then_some(start..end)
+}
+
+fn signed(offset: usize) -> i64 {
+    i64::try_from(offset).unwrap_or(i64::MAX)
 }
 
 fn wide(offset: usize) -> u64 {
