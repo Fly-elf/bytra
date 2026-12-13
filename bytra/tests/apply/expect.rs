@@ -487,3 +487,52 @@ fn skipping_unmatched_slices_does_not_excuse_a_mismatch() {
         vec![mismatch(TEXT as u64 + 4, &[0, 0], &[8, 8])]
     );
 }
+
+fn rewrite(pattern: &'static str, offset: i64, expect: &'static [u8]) -> &'static Patch {
+    single(
+        "p",
+        spec(pattern, &[1, 2, 3, 4][..expect.len()])
+            .offset(offset)
+            .expect(expect),
+    )
+}
+
+#[test]
+fn a_signature_covering_its_write_is_applied_once_then_fails_to_match() {
+    let patch = || rewrite(SIG_PATTERN, 0, &SIG);
+    let first = run(&arm64(&[TEXT]), [patch()]);
+    assert_eq!(first.entries(), vec![("p", Arch::Arm64, applied(1))]);
+    assert_eq!(first.changed(), vec![TEXT, TEXT + 1, TEXT + 2, TEXT + 3]);
+
+    let second = run(&first.after, [patch()]);
+    assert_eq!(
+        second.failures(),
+        vec![("p", Some(Arch::Arm64), match_count(Matches::All, 0))]
+    );
+}
+
+#[test]
+fn a_signature_covering_its_write_is_applied_once_then_skipped_when_unmatched_are_skipped() {
+    let patch = || rewrite(SIG_PATTERN, 0, &SIG);
+    let first = run_skipping(&arm64(&[TEXT]), [patch()]);
+    assert_eq!(first.entries(), vec![("p", Arch::Arm64, applied(1))]);
+
+    let second = run_skipping(&first.after, [patch()]);
+    assert_eq!(second.entries(), vec![("p", Arch::Arm64, Status::Skipped)]);
+    assert_eq!(second.after, first.after);
+}
+
+#[test]
+fn a_signature_with_wildcards_over_its_write_is_applied_once_then_already_applied() {
+    let patch = || rewrite("{ de ad ?? ?? }", 2, &[0xbe, 0xef]);
+    let first = run(&arm64(&[TEXT]), [patch()]);
+    assert_eq!(first.entries(), vec![("p", Arch::Arm64, applied(1))]);
+    assert_eq!(first.changed(), vec![TEXT + 2, TEXT + 3]);
+
+    let second = run(&first.after, [patch()]);
+    assert_eq!(
+        second.entries(),
+        vec![("p", Arch::Arm64, Status::AlreadyApplied)]
+    );
+    assert_eq!(second.after, first.after);
+}

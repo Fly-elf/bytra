@@ -46,6 +46,8 @@ result, for example ad hoc with `codesign --force --sign - App-patched`.
 
 More in [`examples/`](https://github.com/Fly-elf/bytra/tree/v0.1.0/examples).
 
+Release notes: [`CHANGELOG.md`](https://github.com/Fly-elf/bytra/blob/v0.1.0/CHANGELOG.md).
+
 ## Installation
 
 ```sh
@@ -54,3 +56,5 @@ cargo add --build bytra-build
 ```
 
 Keep both crates on the same version: the generated code does not compile otherwise. Minimum Rust version: 1.100.
+
+The build script and the patcher run on macOS hosts; Windows is not supported.
