@@ -5,7 +5,7 @@ use std::ptr;
 use log::{debug, warn};
 
 use super::patch::Body;
-use super::private::{Area, Locator, Place, Scope, Select, Variant};
+use super::private::{Locator, Scope, Variant};
 use super::{Entry, Matches, Patch, Report, Status};
 use crate::macho::{Arch, Slice};
 use crate::scan::Hit;
@@ -82,10 +82,10 @@ pub(super) fn resolve(
         for (index, slice) in slices.iter().enumerate() {
             if let Some(variant) = serving(leaf.variants, slice.arch) {
                 applicable = true;
-                let scan = match variant.locator {
-                    Locator::Signature { scope, .. } => Some(lookup(&scanned, scope, index)),
-                    Locator::Address(_) => None,
-                };
+                let scan = variant
+                    .locator
+                    .scope()
+                    .map(|scope| lookup(&scanned, scope, index));
                 resolve_variant(
                     &mut outcome,
                     patch,
@@ -213,7 +213,7 @@ fn resolve_variant(
                         patch.name, slice.arch
                     );
                     outcome.errors.push(fail(PatchErrorKind::ScopeMissing {
-                        scope: area_text(&scope.area),
+                        scope: scope.area.label(),
                     }));
                     return;
                 }
@@ -391,20 +391,8 @@ fn finish(
 fn serving(variants: &'static [Variant], arch: Arch) -> Option<&'static Variant> {
     variants
         .iter()
-        .filter(|variant| selects(variant.select, arch))
-        .max_by_key(|variant| match variant.select {
-            Select::Any => 0,
-            Select::Family(_) => 1,
-            Select::Exact(_) => 2,
-        })
-}
-
-fn selects(select: Select, arch: Arch) -> bool {
-    match select {
-        Select::Any => true,
-        Select::Family(family) => arch.family() == family,
-        Select::Exact(exact) => arch == exact,
-    }
+        .filter(|variant| variant.select.selects(arch))
+        .max_by_key(|variant| variant.select.rank())
 }
 
 // One `scan` call per distinct scope, in order of first use; a scope no serving variant uses is not scanned.
@@ -417,10 +405,7 @@ fn scan_scopes(
     let scopes = leaves
         .iter()
         .flat_map(|leaf| leaf.variants)
-        .filter_map(|variant| match variant.locator {
-            Locator::Signature { scope, .. } => Some(scope),
-            Locator::Address(_) => None,
-        });
+        .filter_map(|variant| variant.locator.scope());
     for scope in scopes {
         if scanned.iter().any(|done| ptr::eq(done.scope, scope)) {
             continue;
@@ -430,10 +415,9 @@ fn scan_scopes(
             .enumerate()
             .filter(|(_, slice)| {
                 leaves.iter().any(|leaf| {
-                    serving(leaf.variants, slice.arch).is_some_and(|variant| {
-                        matches!(variant.locator,
-                            Locator::Signature { scope: used, .. } if ptr::eq(used, scope))
-                    })
+                    serving(leaf.variants, slice.arch)
+                        .and_then(|variant| variant.locator.scope())
+                        .is_some_and(|used| ptr::eq(used, scope))
                 })
             })
             .map(|(index, _)| index)
@@ -462,20 +446,6 @@ fn lookup<'s>(scanned: &'s [Scanned], scope: &Scope, slice: usize) -> &'s Scan {
         .binary_search(&slice)
         .expect("the scope selects the slice");
     &entry.results[position]
-}
-
-fn area_text(area: &Area) -> String {
-    match area {
-        Area::Whole => "(whole slice)".to_owned(),
-        Area::Places(places) => places
-            .iter()
-            .map(|place| match place {
-                Place::Segment(name) => (*name).to_owned(),
-                Place::Section(segment, section) => format!("{segment},{section}"),
-            })
-            .collect::<Vec<_>>()
-            .join(" | "),
-    }
 }
 
 // `start` is signed: a negative hit-relative offset can reach below the file.

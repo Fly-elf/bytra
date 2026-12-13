@@ -62,16 +62,56 @@ pub enum Select {
     Exact(Arch),
 }
 
+impl Select {
+    pub(crate) fn selects(self, arch: Arch) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Family(family) => arch.family() == family,
+            Self::Exact(exact) => arch == exact,
+        }
+    }
+
+    pub(crate) fn rank(self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::Family(_) => 1,
+            Self::Exact(_) => 2,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Area {
     Whole,
     Places(&'static [Place]),
 }
 
+impl Area {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Whole => "(whole slice)".to_owned(),
+            Self::Places(places) => places
+                .iter()
+                .map(Place::label)
+                .collect::<Vec<_>>()
+                .join(" | "),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Place {
     Segment(&'static str),
     Section(&'static str, &'static str),
+}
+
+impl Place {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Segment(name) => (*name).to_owned(),
+            Self::Section(segment, section) => format!("{segment},{section}"),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -92,6 +132,15 @@ pub enum Locator {
         skip_unmatched: bool,
     },
     Address(u64),
+}
+
+impl Locator {
+    pub(crate) fn scope(&self) -> Option<&'static Scope> {
+        match self {
+            Self::Signature { scope, .. } => Some(scope),
+            Self::Address(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]

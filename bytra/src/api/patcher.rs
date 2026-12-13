@@ -284,7 +284,7 @@ fn area_ranges(slice: &macho::Slice, area: &Area) -> Vec<std::ops::Range<usize>>
                 Place::Section(segment, section) => {
                     let range = slice.section(segment, section);
                     if range.is_none() {
-                        debug!("{} slice: section {segment},{section} absent", slice.arch);
+                        debug!("{} slice: section {} absent", slice.arch, place.label());
                     }
                     range
                 }
