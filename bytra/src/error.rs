@@ -158,7 +158,7 @@ pub enum PatchErrorKind {
         /// What the patch asks for. [`All`](Matches::All) and [`First`](Matches::First) read as
         /// `at least 1` in the message.
         expected: Matches,
-        /// How many times the signature matched in the slice.
+        /// How many distinct offsets the signature matched in the slice.
         found: usize,
     },
     /// A write would start or end outside its slice.

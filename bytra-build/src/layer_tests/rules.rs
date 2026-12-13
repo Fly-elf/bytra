@@ -643,33 +643,134 @@ fn cut_rejects_a_rule_without_patterns() {
         cut_err(source, None),
         err(
             Some(span_of(source, "empty")),
-            CutErrorKind::PatternCount(0)
+            CutErrorKind::NoTargetPattern
         )
     );
 }
 
 #[test]
-fn cut_rejects_a_rule_with_several_patterns() {
-    let source = "rule many { strings: $a = { 01 } $b = \"x\" $c = /y+/ condition: any of them }";
+fn cut_rejects_a_rule_whose_patterns_are_all_private() {
+    let cases = [
+        "rule hidden { strings: $a = { 01 } private condition: $a }",
+        "rule hidden { strings: $a = { 01 } private $b = \"x\" private condition: any of them }",
+        "rule hidden { strings: $a = \"x\" ascii private $b = /y+/ private condition: all of them }",
+        "rule hidden { strings: $a = \"x\" private ascii condition: $a }",
+    ];
+    for source in cases {
+        assert_eq!(
+            cut_err(source, None),
+            err(
+                Some(span_of(source, "hidden")),
+                CutErrorKind::NoTargetPattern
+            ),
+            "source {source:?}"
+        );
+    }
+}
+
+#[test]
+fn cut_rejects_a_chosen_rule_without_a_target_pattern_at_its_identifier() {
+    let source = format!(
+        "{ONE}\nrule only_private {{ strings: $a = {{ 01 }} private condition: $a }}\n{TWO}"
+    );
 
     assert_eq!(
-        cut_err(source, None),
-        err(Some(span_of(source, "many")), CutErrorKind::PatternCount(3))
+        cut_err(&source, Some("only_private")),
+        err(
+            Some(span_of(&source, "only_private")),
+            CutErrorKind::NoTargetPattern
+        )
+    );
+    cut_ok(&source, Some("one"), "r0");
+    cut_ok(&source, Some("two"), "r1");
+}
+
+#[test]
+fn cut_accepts_a_rule_with_several_patterns() {
+    let source = "rule many { strings: $a = { 01 } $b = \"x\" $c = /y+/ condition: any of them }";
+
+    let cut = cut_ok(source, None, "r0");
+
+    assert_eq!(
+        cut.text,
+        "rule r0 { strings: $a = { 01 } $b = \"x\" $c = /y+/ condition: any of them }"
     );
 }
 
 #[test]
-fn cut_rejects_two_patterns_in_the_chosen_rule_of_a_file() {
+fn cut_accepts_two_patterns_in_the_chosen_rule_of_a_file() {
     let source =
         format!("{ONE}\nrule two_pat {{ strings: $a = {{ 01 }} $b = {{ 02 }} condition: $a }}");
 
+    let cut = cut_ok(&source, Some("two_pat"), "r0");
+
     assert_eq!(
-        cut_err(&source, Some("two_pat")),
-        err(
-            Some(span_of(&source, "two_pat")),
-            CutErrorKind::PatternCount(2)
-        )
+        cut.text,
+        "rule r0 { strings: $a = { 01 } $b = { 02 } condition: $a }"
     );
+}
+
+#[test]
+fn cut_accepts_private_patterns_next_to_a_plain_one() {
+    let cases = [
+        "rule r { strings: $ctx = { 01 } private $t = { 02 } condition: $ctx and $t }",
+        "rule r { strings: $t = { 02 } $ctx = \"ctx\" private condition: $ctx and $t }",
+        "rule r { strings: $a = \"a\" private $t = \"t\" $b = \"b\" private condition: all of them }",
+    ];
+    for source in cases {
+        let cut = cut_ok(source, None, "gen");
+
+        assert_eq!(cut.text, source.replacen("rule r ", "rule gen ", 1));
+    }
+}
+
+#[test]
+fn cut_accepts_a_rule_with_several_plain_patterns_and_modifiers() {
+    let source = "rule r { strings: $a = \"x\" nocase $b = \"x\" wide $c = { 0a ?? 0b } condition: any of them }";
+
+    let cut = cut_ok(source, None, "gen");
+
+    assert_eq!(cut.text, source.replacen("rule r ", "rule gen ", 1));
+}
+
+#[test]
+fn cut_does_not_take_the_word_private_in_a_literal_or_comment_for_the_modifier() {
+    let cases = [
+        "rule r { strings: $a = \"private\" condition: $a }",
+        "rule r { strings: $a = { 01 } // private\n condition: $a }",
+        "rule r { strings: $a = /private/ condition: $a }",
+    ];
+    for source in cases {
+        let cut = cut_ok(source, None, "gen");
+
+        assert_eq!(cut.text, source.replacen("rule r ", "rule gen ", 1));
+    }
+}
+
+#[test]
+fn a_cut_rule_with_several_patterns_keeps_its_condition_and_matches_every_pattern() {
+    let source = "rule multi { strings: $a = { 01 } $b = { 02 } condition: $a or $b }";
+    let cut = cut_ok(source, None, "r0");
+    let blob = built(&[source_rule("r0", &cut.text)]);
+
+    assert_eq!(
+        hits(&blob, &[0x09, 0x02, 0x00, 0x01])["r0"],
+        vec![1..2, 3..4]
+    );
+    assert!(hits(&blob, &[0x09]).is_empty());
+}
+
+#[test]
+fn a_cut_rule_with_a_private_pattern_reports_the_plain_matches_only() {
+    let source =
+        "rule gated { strings: $ctx = \"ctx\" private $t = { 02 } condition: $ctx and $t }";
+    let cut = cut_ok(source, None, "r0");
+    let blob = built(&[source_rule("r0", &cut.text)]);
+
+    let found = hits(&blob, b"ctx\x02");
+    assert_eq!(found["r0"], vec![3..4]);
+    assert!(hits(&blob, b"\x02").is_empty());
+    assert!(hits(&blob, b"ctx").is_empty());
 }
 
 #[test]
@@ -698,7 +799,7 @@ fn parse_reports_lexical_and_literal_errors_as_syntax_errors_at_the_token() {
 }
 
 #[test]
-fn cut_checks_global_before_private_before_the_pattern_count() {
+fn cut_checks_global_before_private_before_the_target_pattern() {
     let cases = [
         (
             "private global rule a { condition: true }",
@@ -708,6 +809,14 @@ fn cut_checks_global_before_private_before_the_pattern_count() {
         (
             "private rule a { strings: $a = { 01 } $b = { 02 } condition: $a }",
             CutErrorKind::Private,
+        ),
+        (
+            "private rule a { strings: $a = { 01 } private condition: $a }",
+            CutErrorKind::Private,
+        ),
+        (
+            "global rule a { strings: $a = { 01 } private condition: $a }",
+            CutErrorKind::Global,
         ),
     ];
     for (source, kind) in cases {
@@ -742,7 +851,7 @@ fn cut_error_displays_its_kind() {
 
     assert_eq!(
         cut_err(source, None).to_string(),
-        "a rule must have exactly one pattern, found 0"
+        "a rule needs a pattern that is not `private`: the patch writes at their matches"
     );
     assert_eq!(cut_err("", None).to_string(), "no rule found");
 }

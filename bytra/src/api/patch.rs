@@ -61,8 +61,9 @@ impl<'p> IntoIterator for &'p Patch {
 /// How many signature matches a patch expects in each slice, and which of them it writes.
 ///
 /// Matches are counted per slice, so a fat binary is checked once for every slice the patch
-/// selects. Overlapping matches each count. A count the variant does not allow, or no match at all
-/// unless unmatched slices are skipped, fails with
+/// selects. Matches count by distinct offset: a rule with several patterns that hit one offset
+/// counts it once, while overlapping matches at different offsets each count. A count the variant
+/// does not allow, or no match at all unless unmatched slices are skipped, fails with
 /// [`PatchErrorKind::MatchCount`](crate::PatchErrorKind::MatchCount).
 ///
 /// The enum is `#[non_exhaustive]`: keep a catch-all arm when matching.
