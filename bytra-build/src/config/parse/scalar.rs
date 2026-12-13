@@ -8,20 +8,19 @@ use crate::{
     error::{ConfigError, ConfigErrorKind},
 };
 
-pub(super) fn parse_arch(text: &str, span: Range<usize>) -> Result<Arch, ConfigError> {
-    Ok(match text {
+pub(super) fn arch_named(text: &str) -> Option<Arch> {
+    Some(match text {
         "arm64" => Arch::Arm64,
         "x86_64" => Arch::X86_64,
         "arm64e" => Arch::Arm64e,
         "arm64e.x1" => Arch::Arm64eX1,
         "x86_64h" => Arch::X86_64h,
-        other => {
-            return Err(error_at(
-                span,
-                ConfigErrorKind::UnknownArch(other.to_owned()),
-            ));
-        }
+        _ => return None,
     })
+}
+
+pub(super) fn parse_arch(text: &str, span: Range<usize>) -> Result<Arch, ConfigError> {
+    arch_named(text).ok_or_else(|| error_at(span, ConfigErrorKind::UnknownArch(text.to_owned())))
 }
 
 /// A string or a non-empty array of strings, each checked in order by `item` against the entries before it.

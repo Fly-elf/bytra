@@ -70,10 +70,21 @@ pub(crate) enum Arch {
     X86_64h,
 }
 
+impl Arch {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Arch::Arm64 => "arm64",
+            Arch::X86_64 => "x86_64",
+            Arch::Arm64e => "arm64e",
+            Arch::Arm64eX1 => "arm64e.x1",
+            Arch::X86_64h => "x86_64h",
+        }
+    }
+}
+
 impl fmt::Display for Arch {
-    #[expect(unused_variables, reason = "skeleton")]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        f.write_str(self.as_str())
     }
 }
 

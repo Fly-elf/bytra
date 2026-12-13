@@ -1,5 +1,7 @@
 use std::{fmt, path::PathBuf};
 
+use crate::config::Arch;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Location {
     pub(crate) path: PathBuf,
@@ -37,6 +39,10 @@ impl Diagnostic {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+pub(crate) fn variant_suffix(arch: Option<Arch>) -> String {
+    arch.map_or_else(String::new, |arch| format!(" (variant `{arch}`)"))
 }
 
 #[cfg(test)]

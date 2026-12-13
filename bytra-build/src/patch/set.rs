@@ -255,14 +255,16 @@ impl<'a> Build<'a> {
 
     fn warn_short_expects(&mut self) {
         for (patch, variant, location) in self.expects.drain(..) {
-            let variant = &self.patches[patch].variants[variant];
+            let patch = &self.patches[patch];
+            let variant = &patch.variants[variant];
             let expect = variant.expect.as_ref().map_or(0, Vec::len);
             if expect < variant.data.len() {
                 self.warnings.push(at(
                     location,
                     format!(
-                        "`expect` is {expect} bytes, shorter than the {} bytes written",
-                        variant.data.len()
+                        "`expect` is {expect} bytes, shorter than the {} bytes written{}",
+                        variant.data.len(),
+                        patch.variant_note(variant.arch)
                     ),
                 ));
             }

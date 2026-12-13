@@ -90,7 +90,7 @@ pub(super) fn assemble(
     let llc = match asm::llc_path() {
         Ok(llc) => llc,
         Err(error) => {
-            failures.push(place_error(places, &error, &stubs[0]));
+            failures.push(place_error(places, &error, &stubs[0], patches));
             return;
         }
     };
@@ -120,9 +120,11 @@ pub(super) fn assemble(
             Err(errors) => {
                 for error in &errors {
                     match error.stub {
-                        Some(index) => failures.push(place_error(places, error, group[index])),
+                        Some(index) => {
+                            failures.push(place_error(places, error, group[index], patches))
+                        }
                         None => {
-                            failures.push(place_error(places, error, &stubs[0]));
+                            failures.push(place_error(places, error, &stubs[0], patches));
                             return;
                         }
                     }
@@ -132,7 +134,12 @@ pub(super) fn assemble(
     }
 }
 
-fn place_error(places: Places<'_>, error: &AsmError, stub: &AsmStub) -> Diagnostic {
+fn place_error(
+    places: Places<'_>,
+    error: &AsmError,
+    stub: &AsmStub,
+    patches: &[Patch],
+) -> Diagnostic {
     let location = match (&error.kind, stub.file) {
         (AsmErrorKind::Syntax { line, column, .. }, Some(index)) => Location {
             path: places.files.path(index).to_path_buf(),
@@ -144,5 +151,7 @@ fn place_error(places: Places<'_>, error: &AsmError, stub: &AsmStub) -> Diagnost
         }
         _ => places.value(&stub.span),
     };
-    at(location, error.to_string())
+    let patch = &patches[stub.patch];
+    let arch = patch.variants[stub.variant].arch;
+    at(location, format!("{error}{}", patch.variant_note(arch)))
 }

@@ -3390,3 +3390,571 @@ asm = \"bogus_mnemonic x0\"
         "{diagnostics:?}"
     );
 }
+
+const TWO_VARIANTS: &str = "\
+[p]
+signature = \"01 02\"
+data = \"aa\"
+
+[p.arm64]
+data = \"bb\"
+
+[p.x86_64]
+";
+
+fn variant_data(set: &PatchSet, patch: usize) -> Vec<Vec<u8>> {
+    set.patches()[patch]
+        .variants
+        .iter()
+        .map(|v| v.data.clone())
+        .collect()
+}
+
+fn variant_scope(set: &PatchSet, patch: usize, variant: usize) -> &Scope {
+    &set.scopes()[set.patches()[patch].variants[variant].scope()]
+}
+
+#[test]
+fn load_builds_one_variant_per_variant_table_in_order() {
+    let (_fx, set) = load_ok(TWO_VARIANTS);
+
+    assert_eq!(set.patches().len(), 1);
+    let patch = &set.patches()[0];
+    assert_eq!(patch.name, "p");
+    let archs: Vec<_> = patch.variants.iter().map(|v| v.arch).collect();
+    assert_eq!(archs, [Some(Arch::Arm64), Some(Arch::X86_64)]);
+    assert_eq!(variant_data(&set, 0), [vec![0xbb], vec![0xaa]]);
+}
+
+#[test]
+fn load_keeps_the_order_of_the_file_for_variants_written_x86_64_first() {
+    let src =
+        "[p]\nsignature = \"01\"\ndata = \"aa\"\nx86_64 = {}\narm64 = {}\n\"arm64e.x1\" = {}\n";
+
+    let (_fx, set) = load_ok(src);
+
+    let archs: Vec<_> = set.patches()[0].variants.iter().map(|v| v.arch).collect();
+    assert_eq!(
+        archs,
+        [Some(Arch::X86_64), Some(Arch::Arm64), Some(Arch::Arm64eX1)]
+    );
+}
+
+#[test]
+fn load_gives_each_variant_its_own_signature_and_options() {
+    let src = "\
+[p]
+signature = \"01 02\"
+data = \"aa\"
+offset = 1
+
+[p.arm64]
+offset = 2
+matches = 3
+
+[p.x86_64]
+signature = \"03 04\"
+skip_unmatched = true
+";
+
+    let (_fx, set) = load_ok(src);
+
+    let variants = &set.patches()[0].variants;
+    assert_eq!(variants[0].offset(), 2);
+    assert_eq!(variants[0].matches(), Matches::Exactly(3));
+    assert!(!variants[0].skip_unmatched());
+    assert_eq!(variants[1].offset(), 1);
+    assert_eq!(variants[1].matches(), Matches::All);
+    assert!(variants[1].skip_unmatched());
+    let arm = hits(variant_scope(&set, 0, 0), &[0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(arm[variants[0].rule()], vec![0..2]);
+    let x86 = hits(variant_scope(&set, 0, 1), &[0x01, 0x02, 0x03, 0x04]);
+    assert_eq!(x86[variants[1].rule()], vec![2..4]);
+}
+
+#[test]
+fn load_points_each_variant_at_a_scope_of_its_own_arch_and_area() {
+    let src = "\
+[p]
+signature = \"01 02\"
+data = \"aa\"
+
+[p.arm64]
+
+[p.x86_64]
+segment = \"__TEXT\"
+";
+
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(set.scopes().len(), 2);
+    assert_eq!(variant_scope(&set, 0, 0).arch, Some(Arch::Arm64));
+    assert!(variant_scope(&set, 0, 0).area.is_empty());
+    assert_eq!(variant_scope(&set, 0, 1).arch, Some(Arch::X86_64));
+    assert_eq!(
+        variant_scope(&set, 0, 1).area,
+        vec![Place::Segment("__TEXT".into())]
+    );
+}
+
+#[test]
+fn load_shares_a_scope_across_patches_and_variants() {
+    let src = "\
+[a]
+signature = \"01\"
+data = \"aa\"
+
+[a.arm64]
+
+[a.x86_64]
+
+[b]
+arch = \"arm64\"
+signature = \"02\"
+data = \"bb\"
+
+[c]
+signature = \"03\"
+data = \"cc\"
+
+[c.arm64]
+";
+
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(set.scopes().len(), 2);
+    let arm = set.patches()[0].variants[0].scope();
+    assert_eq!(set.patches()[1].variants[0].scope(), arm);
+    assert_eq!(set.patches()[2].variants[0].scope(), arm);
+    let rules = [
+        set.patches()[0].variants[0].rule(),
+        set.patches()[1].variants[0].rule(),
+        set.patches()[2].variants[0].rule(),
+    ];
+    assert_eq!(rules, ["p0", "p1", "p2"]);
+    assert_ne!(set.patches()[0].variants[1].scope(), arm);
+}
+
+#[test]
+fn load_compiles_a_shared_signature_into_each_variants_scope() {
+    let (_fx, set) = load_ok(TWO_VARIANTS);
+
+    for variant in 0..2 {
+        let found = hits(variant_scope(&set, 0, variant), &[0, 0x01, 0x02, 0]);
+        let rule = set.patches()[0].variants[variant].rule();
+        assert_eq!(found[rule], vec![1..3], "variant {variant}");
+    }
+}
+
+#[test]
+fn load_carries_the_address_of_each_address_variant() {
+    let src = "\
+[p]
+data = \"01\"
+
+[p.arm64]
+address = 4096
+
+[p.x86_64]
+address = 8192
+expect = \"02\"
+";
+
+    let (_fx, set) = load_ok(src);
+
+    let variants = &set.patches()[0].variants;
+    assert_eq!(address_of(&variants[0]), 4096);
+    assert_eq!(address_of(&variants[1]), 8192);
+    assert_eq!(variants[0].expect, None);
+    assert_eq!(variants[1].expect, Some(vec![0x02]));
+    assert!(set.scopes().is_empty());
+}
+
+#[test]
+fn load_reads_a_data_file_shared_by_variants_once() {
+    let src = "\
+[p]
+signature = \"01\"
+data = \"@blob.bin\"
+
+[p.arm64]
+
+[p.x86_64]
+";
+
+    let (fx, set) = ok_with(src, &[("blob.bin", &BLOB[..])]);
+
+    assert_eq!(variant_data(&set, 0), [BLOB.to_vec(), BLOB.to_vec()]);
+    assert_eq!(set.files(), expected_files(&fx, &["blob.bin"]));
+}
+
+#[test]
+fn load_reads_a_rule_file_shared_by_variants_once() {
+    let src = "\
+[p]
+signature = \"@f.yar::one\"
+data = \"aa\"
+
+[p.arm64]
+
+[p.x86_64]
+";
+
+    let (fx, set) = ok_with(src, &[("f.yar", format!("{ONE}{TWO}").as_bytes())]);
+
+    assert_eq!(set.files(), expected_files(&fx, &["f.yar"]));
+    for variant in 0..2 {
+        let found = hits(variant_scope(&set, 0, variant), &[0x01, 0x02, 0x03, 0x04]);
+        let rule = set.patches()[0].variants[variant].rule();
+        assert_eq!(found[rule], vec![0..2], "variant {variant}");
+    }
+}
+
+#[test]
+fn load_reports_the_error_of_a_shared_rule_file_once_for_all_variants() {
+    let yar = "rule bad { strings: $a = {4} condition: $a }\n";
+    let src = "\
+[p]
+signature = \"@f.yar\"
+data = \"aa\"
+
+[p.arm64]
+
+[p.x86_64]
+";
+
+    let (fx, diagnostics) = err_with(src, &[("f.yar", yar.as_bytes())]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let (line, column) = at_fragment(yar, "{4}");
+    assert_at(&diagnostics[0], &dir(&fx).join("f.yar"), (line, column + 1));
+}
+
+#[test]
+fn load_assembles_a_shared_asm_for_the_isa_of_each_variant() {
+    let src = "\
+[p]
+signature = \"01\"
+asm = \"ret\"
+
+[p.arm64]
+
+[p.x86_64]
+
+[p.\"arm64e.x1\"]
+";
+
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(
+        variant_data(&set, 0),
+        [ARM64_RET.to_vec(), vec![0xC3], ARM64_RET.to_vec()]
+    );
+}
+
+#[test]
+fn load_assembles_the_asm_each_variant_writes_itself() {
+    let src = "\
+[p]
+signature = \"01\"
+
+[p.arm64]
+asm = \"mov w0, #1\\nret\"
+
+[p.x86_64]
+asm = \"mov eax, 1\\nret\"
+";
+
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(
+        variant_data(&set, 0),
+        [ARM64_MOV_RET.to_vec(), X86_64_MOV_RET.to_vec()]
+    );
+}
+
+#[test]
+fn load_names_the_variant_in_an_asm_syntax_error() {
+    let src = "\
+[p]
+signature = \"01\"
+
+[p.arm64]
+asm = \"nop\"
+
+[p.x86_64]
+asm = \"  bogus eax\"
+";
+
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (8, 10));
+    assert_eq!(
+        diagnostics[0].message,
+        "invalid instruction mnemonic 'bogus' (variant `x86_64`)"
+    );
+    assert_eq!(
+        diagnostics[0].to_string(),
+        format!(
+            "{}:8:10: invalid instruction mnemonic 'bogus' (variant `x86_64`)",
+            fx.root.display()
+        )
+    );
+}
+
+#[test]
+fn load_names_each_variant_in_the_other_asm_failures() {
+    let cases = [
+        ("arm64", "\"bl external_fn\"", OUTSIDE),
+        ("x86_64", "\"  \"", NO_BYTES),
+        ("arm64e", "\"ret\\n.text\"", LEAVES),
+    ];
+    for (arch, literal, message) in cases {
+        let src = format!(
+            "[p]\nsignature = \"01\"\n\n[p.x86_64h]\nasm = \"ret\"\n\n[p.{arch}]\nasm = {literal}\n"
+        );
+
+        let (fx, diagnostics) = load_err(&src);
+
+        assert_eq!(diagnostics.len(), 1, "{arch}: {diagnostics:?}");
+        assert_at(&diagnostics[0], &fx.root, at_fragment(&src, literal));
+        assert_eq!(
+            diagnostics[0].message,
+            format!("{message} (variant `{arch}`)"),
+            "{arch}"
+        );
+    }
+}
+
+#[test]
+fn load_names_the_variant_in_an_error_of_an_asm_file() {
+    let src = "\
+[p]
+signature = \"01\"
+
+[p.x86_64]
+asm = \"ret\"
+
+[p.arm64]
+asm = \"@code.s\"
+";
+
+    let (fx, diagnostics) = err_with(src, &[("code.s", b"nop\nbogus x0\n")]);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &dir(&fx).join("code.s"), (2, 1));
+    assert_eq!(
+        diagnostics[0].message,
+        "unrecognized instruction mnemonic (variant `arm64`)"
+    );
+}
+
+#[test]
+fn load_names_the_variant_in_each_error_of_a_shared_bad_asm() {
+    let src = "\
+[p]
+signature = \"01\"
+asm = \"bogus\"
+
+[p.arm64]
+
+[p.x86_64]
+";
+
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    for diagnostic in &diagnostics {
+        assert_at(diagnostic, &fx.root, (3, 8));
+    }
+    let mut suffixes: Vec<_> = diagnostics
+        .iter()
+        .map(|d| d.message.rsplit_once(" (").expect("a suffix").1.to_owned())
+        .collect();
+    suffixes.sort();
+    assert_eq!(suffixes, ["variant `arm64`)", "variant `x86_64`)"]);
+}
+
+#[test]
+fn load_keeps_the_plain_text_of_an_asm_error_in_a_single_variant_patch() {
+    let src = "[p]\nsignature = \"01\"\n\n[p.arm64]\nasm = \"nop\\n  bogus x0\"\n";
+
+    let (fx, diagnostics) = load_err(src);
+
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_at(&diagnostics[0], &fx.root, (5, 7));
+    assert_eq!(diagnostics[0].message, "unrecognized instruction mnemonic");
+}
+
+#[test]
+fn load_names_the_variant_in_a_short_expect_warning() {
+    let src = "\
+[p]
+data = \"01 02 03 04\"
+
+[p.arm64]
+address = 4096
+expect = \"01 02\"
+
+[p.x86_64]
+address = 8192
+expect = \"01 02 03 04\"
+";
+
+    let (fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_at(&set.warnings()[0], &fx.root, (6, 10));
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written (variant `arm64`)"
+    );
+    assert_eq!(
+        set.warnings()[0].to_string(),
+        format!(
+            "{}:6:10: `expect` is 2 bytes, shorter than the 4 bytes written (variant `arm64`)",
+            fx.root.display()
+        )
+    );
+}
+
+#[test]
+fn load_warns_for_each_short_variant_in_variant_order() {
+    let src = "\
+[p]
+data = \"01 02 03 04\"
+
+[p.x86_64]
+address = 8192
+expect = \"01 02\"
+
+[p.arm64]
+address = 4096
+expect = \"01 02 03\"
+";
+
+    let (fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 2, "{:?}", set.warnings());
+    assert_at(&set.warnings()[0], &fx.root, (6, 10));
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written (variant `x86_64`)"
+    );
+    assert_at(&set.warnings()[1], &fx.root, (10, 10));
+    assert_eq!(
+        set.warnings()[1].message,
+        "`expect` is 3 bytes, shorter than the 4 bytes written (variant `arm64`)"
+    );
+}
+
+#[test]
+fn load_warns_for_a_shared_short_expect_once_per_variant() {
+    let src = "\
+[p]
+data = \"01 02 03 04\"
+expect = \"01 02\"
+
+[p.arm64]
+address = 4096
+
+[p.x86_64]
+address = 8192
+";
+
+    let (fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 2, "{:?}", set.warnings());
+    for warning in set.warnings() {
+        assert_at(warning, &fx.root, (3, 10));
+    }
+    let mut messages: Vec<_> = set.warnings().iter().map(|w| w.message.clone()).collect();
+    messages.sort();
+    assert_eq!(
+        messages,
+        [
+            "`expect` is 2 bytes, shorter than the 4 bytes written (variant `arm64`)",
+            "`expect` is 2 bytes, shorter than the 4 bytes written (variant `x86_64`)",
+        ]
+    );
+}
+
+#[test]
+fn load_keeps_the_plain_text_of_a_short_expect_in_a_single_variant_patch() {
+    let src = "\
+[p]
+data = \"01 02 03 04\"
+
+[p.arm64]
+address = 4096
+expect = \"01 02\"
+";
+
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written"
+    );
+}
+
+#[test]
+fn load_warns_against_the_assembled_length_of_the_variant() {
+    let src = "\
+[p]
+address = 4096
+
+[p.arm64]
+asm = \"ret\"
+expect = \"1f 20\"
+
+[p.x86_64]
+asm = \"ret\"
+expect = \"c3\"
+";
+
+    let (_fx, set) = load_ok(src);
+
+    assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());
+    assert_eq!(
+        set.warnings()[0].message,
+        "`expect` is 2 bytes, shorter than the 4 bytes written (variant `arm64`)"
+    );
+}
+
+#[test]
+fn load_names_the_first_variant_in_a_missing_llc_error() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let rustc = script(dir.path(), "rustc", FAKE_RUSTC);
+    isolated(
+        "load_names_the_first_variant_in_a_missing_llc_error",
+        &[("RUSTC", rustc.to_str()), ("HOST", Some("my-host"))],
+        || {
+            let src = "\
+[p]
+signature = \"01\"
+asm = \"ret\"
+
+[p.x86_64]
+
+[p.arm64]
+";
+            let (fx, diagnostics) = load_err(src);
+
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_at(&diagnostics[0], &fx.root, (3, 7));
+            assert!(
+                diagnostics[0].message.starts_with("`llc` not found at"),
+                "{}",
+                diagnostics[0].message
+            );
+            assert!(
+                diagnostics[0].message.ends_with(" (variant `x86_64`)"),
+                "{}",
+                diagnostics[0].message
+            );
+        },
+    );
+}
