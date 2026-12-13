@@ -43,16 +43,25 @@ enum Setting {
     Data,
 }
 
+// A base a file got: the explicit dir (`None`: the file's own), and the entry that brought it into
+// the chain of files without the setting.
+#[derive(Clone)]
+struct Inherited {
+    base: Option<PathBuf>,
+    from: usize,
+    span: Range<usize>,
+}
+
 #[derive(Default)]
 struct Loader {
     files: Vec<TomlFile>,
     dirs: Vec<PathBuf>,
     root_dir: PathBuf,
     canonical: HashMap<PathBuf, usize>,
-    reached_from: Vec<Option<usize>>,
     // per file, the explicit `rules` and `data` dirs it passes on: its own, else inherited
     explicit: Vec<[Option<PathBuf>; 2]>,
-    conflicts: HashSet<(usize, &'static str)>,
+    // (from, to, entry span) of every include, rename and qualified child, in the order reached
+    edges: Vec<(usize, usize, Range<usize>)>,
     // (file the diagnostic is in, diagnostic): grouped by file at the end, each file's in the order
     // found, as `config::parse` gives them
     diagnostics: Vec<(usize, Diagnostic)>,
@@ -72,6 +81,8 @@ pub(super) fn load(root: &Path) -> Result<Tree, Vec<Diagnostic>> {
     let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     loader.add(root.to_path_buf(), canonical, source, None);
     loader.cycles();
+    loader.bases(Setting::Rules);
+    loader.bases(Setting::Data);
     debug!(
         "loaded {} TOML files, {} directories",
         loader.files.len(),
@@ -163,7 +174,6 @@ impl Loader {
             references,
         });
         self.canonical.insert(canonical, index);
-        self.reached_from.push(from);
         self.explicit.push(explicit);
         self.walk(index);
         index
@@ -257,12 +267,13 @@ impl Loader {
         span: &Range<usize>,
     ) -> Option<usize> {
         if let Some(&index) = self.canonical.get(&canonical) {
-            self.check_bases(from, index, span);
+            self.edges.push((from, index, span.clone()));
             return Some(index);
         }
         match fs::read_to_string(io_path(&path)) {
             Ok(source) => {
                 debug!("read {} ({} bytes)", path.display(), source.len());
+                self.edges.push((from, self.files.len(), span.clone()));
                 Some(self.add(normalize(&path), canonical, source, Some(from)))
             }
             Err(error) => {
@@ -272,41 +283,69 @@ impl Loader {
         }
     }
 
-    fn check_bases(&mut self, from: usize, file: usize, span: &Range<usize>) {
-        let Some(first) = self.reached_from[file] else {
-            return;
+    // A file without its own setting passes on every base it got, so a conflict shows wherever an
+    // `"@path"` resolves through it, however many files without the setting lie in between.
+    fn bases(&mut self, setting: Setting) {
+        let (name, index) = match setting {
+            Setting::Rules => ("rules", 0),
+            Setting::Data => ("data", 1),
         };
-        let settings = &self.files[file].config.settings;
-        let unset: Vec<Setting> = [
-            (Setting::Rules, settings.rules.is_none()),
-            (Setting::Data, settings.data.is_none()),
-        ]
-        .into_iter()
-        .filter_map(|(setting, unset)| unset.then_some(setting))
-        .collect();
-        for setting in unset {
-            let toml = &self.files[file];
-            let (name, index, theirs) = match setting {
-                Setting::Rules => ("rules", 0, &toml.rules_dir),
-                Setting::Data => ("data", 1, &toml.data_dir),
-            };
-            let ours = self.explicit[from][index]
-                .clone()
-                .unwrap_or_else(|| parent(&toml.path).to_path_buf());
-            if same_dir(&ours, theirs)
-                || !uses(&self.files[file].config, setting)
-                || !self.conflicts.insert((file, name))
-            {
+        let originates =
+            |file: usize, loader: &Loader| file == 0 || loader.explicit_own(file, index);
+        let mut got: Vec<Vec<Inherited>> = vec![Vec::new(); self.files.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (from, target, span) in &self.edges {
+                let (from, target) = (*from, *target);
+                if originates(target, self) {
+                    continue;
+                }
+                let passed: Vec<Inherited> = if originates(from, self) {
+                    let base = Inherited {
+                        base: self.explicit[from][index].clone(),
+                        from,
+                        span: span.clone(),
+                    };
+                    vec![base]
+                } else {
+                    got[from].clone()
+                };
+                for base in passed {
+                    if !got[target].iter().any(|known| known.base == base.base) {
+                        got[target].push(base);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (file, bases) in got.iter().enumerate() {
+            if bases.len() < 2 || !uses(&self.files[file].config, setting) {
                 continue;
             }
+            let own_dir = parent(&self.files[file].path);
+            let dir =
+                |base: &Option<PathBuf>| base.clone().unwrap_or_else(|| own_dir.to_path_buf());
+            let first = &bases[0];
+            let Some(second) = bases
+                .iter()
+                .find(|other| !same_dir(&dir(&other.base), &dir(&first.base)))
+            else {
+                continue;
+            };
             let error = LinkError::BaseConflict {
                 file: self.display(&self.files[file].path),
                 setting: name,
-                first: self.display(&self.files[first].path),
-                second: self.display(&self.files[from].path),
+                first: self.display(&self.files[first.from].path),
+                second: self.display(&self.files[second.from].path),
             };
-            self.link(from, span.clone(), error);
+            self.link(second.from, second.span.clone(), error);
         }
+    }
+
+    fn explicit_own(&self, file: usize, index: usize) -> bool {
+        let settings = &self.files[file].config.settings;
+        [&settings.rules, &settings.data][index].is_some()
     }
 
     // Include and rename edges only: a qualified composite child loads its file but is no edge.
