@@ -201,6 +201,88 @@ fn scan_reports_no_hit_when_the_rule_condition_fails() {
     assert!(rules(source).scan(&data, 0..data.len()).is_empty());
 }
 
+const GATED: &str =
+    "rule r { strings: $ctx = { 01 02 } private $t = { 03 04 } condition: $ctx and $t }";
+
+#[test]
+fn scan_reports_the_plain_pattern_of_a_rule_with_a_private_one() {
+    let data = [0x01, 0x02, 0x00, 0x03, 0x04];
+    let hits = sorted(rules(GATED).scan(&data, 0..data.len()));
+    assert_eq!(hits, vec![hit("r", 3)]);
+}
+
+#[test]
+fn scan_never_reports_the_matches_of_a_private_pattern() {
+    let data = [
+        0x01, 0x02, 0x03, 0x04, 0x01, 0x02, 0x00, 0x03, 0x04, 0x01, 0x02,
+    ];
+    let hits = sorted(rules(GATED).scan(&data, 0..data.len()));
+    assert_eq!(hits, vec![hit("r", 2), hit("r", 7)]);
+}
+
+#[test]
+fn scan_reports_nothing_when_only_the_private_pattern_matches() {
+    let data = [0x01, 0x02, 0x00, 0x00];
+    assert!(rules(GATED).scan(&data, 0..data.len()).is_empty());
+}
+
+#[test]
+fn scan_reports_nothing_when_the_plain_pattern_matches_without_its_private_context() {
+    let data = [0x00, 0x00, 0x03, 0x04];
+    assert!(rules(GATED).scan(&data, 0..data.len()).is_empty());
+}
+
+#[test]
+fn scan_gates_a_plain_pattern_on_a_private_one_in_the_scanned_range_only() {
+    let data = [0x01, 0x02, 0x00, 0x00, 0x03, 0x04];
+    assert!(rules(GATED).scan(&data, 2..data.len()).is_empty());
+    assert_eq!(rules(GATED).scan(&data, 0..data.len()), vec![hit("r", 4)]);
+}
+
+#[test]
+fn scan_reports_every_plain_pattern_of_a_rule_with_a_private_one() {
+    let source = "rule r {
+        strings: $ctx = \"ctx\" private $a = { 01 } $b = { 02 }
+        condition: $ctx and ($a or $b)
+    }";
+    let data = b"ctx\x01\x02\x01";
+    let hits = sorted(rules(source).scan(data, 0..data.len()));
+    assert_eq!(hits, vec![hit("r", 3), hit("r", 4), hit("r", 5)]);
+}
+
+#[test]
+fn scan_reports_nothing_when_every_pattern_is_private() {
+    let source = "rule r { strings: $a = { 01 } private condition: $a }";
+    let data = [0x01, 0x01];
+    assert!(rules(source).scan(&data, 0..data.len()).is_empty());
+}
+
+#[test]
+fn scan_reports_a_hit_per_pattern_when_two_patterns_match_at_one_offset() {
+    let source = "rule r { strings: $a = { 01 02 } $b = { 01 ?? } condition: $a and $b }";
+    let data = [0x00, 0x01, 0x02];
+    let hits = sorted(rules(source).scan(&data, 0..data.len()));
+    assert_eq!(hits, vec![hit("r", 1), hit("r", 1)]);
+}
+
+#[test]
+fn scan_reports_no_hit_even_if_a_pattern_matches_when_the_condition_is_false() {
+    let cases = [
+        "rule r { strings: $a = { 01 02 } $b = { 03 04 } condition: $a and $b }",
+        "rule r { strings: $a = { 01 02 } $b = { 03 04 } condition: #a == 2 or $b }",
+        "rule r { strings: $a = { 01 02 } $b = { 03 04 } condition: $a at 1 or $b }",
+        "rule r { strings: $a = { 01 02 } $b = { 03 04 } condition: filesize > 100 and any of them }",
+        "rule r { strings: $a = { 01 02 } $b = { 03 04 } condition: not $a and $b }",
+    ];
+    let data = [0x01, 0x02, 0x00, 0x00];
+    for source in cases {
+        assert!(
+            rules(source).scan(&data, 0..data.len()).is_empty(),
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn scan_reports_no_hit_for_a_rule_without_patterns() {
     let data = [1, 2, 3];
