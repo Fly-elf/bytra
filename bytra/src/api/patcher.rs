@@ -6,14 +6,13 @@
 //! staged file that is committed over `out` only after the write succeeds; without it, in place
 //! on the target, after the map is released so the file is no longer borrowed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use log::{debug, info, trace};
+use log::{debug, info};
 
-use super::private::{Area, Place, Scope};
-use super::resolve::{Scan, resolve};
+use super::resolve::resolve;
+use super::search::scan_scope;
 use super::{Patch, Report, Status};
-use crate::scan::Rules;
 use crate::{Error, fs, macho};
 
 /// Applies patches to a Mach-O binary, in place or to a separate output file.
@@ -153,37 +152,8 @@ impl Patcher {
     /// # }
     /// ```
     pub fn apply<'p>(self, patches: impl IntoIterator<Item = &'p Patch>) -> Result<Report, Error> {
-        let io = |path: &PathBuf| {
-            let path = path.clone();
-            move |source| Error::Io { path, source }
-        };
-
-        let mut unique: Vec<&Patch> = Vec::new();
-        for patch in patches {
-            if unique.contains(&patch) {
-                debug!("dropping duplicate patch {}", patch.name);
-            } else {
-                unique.push(patch);
-            }
-        }
-
-        let names = if unique.is_empty() {
-            "no patches".to_owned()
-        } else {
-            unique
-                .iter()
-                .map(|patch| patch.name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        match &self.out {
-            Some(out) => info!(
-                "patching {} into {}: {names}",
-                self.target.display(),
-                out.display()
-            ),
-            None => info!("patching {} in place: {names}", self.target.display()),
-        }
+        let unique = unique(patches);
+        self.log_request(&unique);
 
         let map = fs::Map::open(&self.target).map_err(io(&self.target))?;
         let slices = macho::parse(&map).map_err(|macho_error| Error::Format {
@@ -217,78 +187,62 @@ impl Patcher {
             .iter()
             .map(|write| (write.offset, write.bytes))
             .collect();
+        self.write_out(map, &writes)?;
+        Ok(resolved.report)
+    }
 
+    fn log_request(&self, patches: &[&Patch]) {
+        let names = if patches.is_empty() {
+            "no patches".to_owned()
+        } else {
+            patches
+                .iter()
+                .map(|patch| patch.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match &self.out {
+            Some(out) => info!(
+                "patching {} into {}: {names}",
+                self.target.display(),
+                out.display()
+            ),
+            None => info!("patching {} in place: {names}", self.target.display()),
+        }
+    }
+
+    fn write_out(&self, map: fs::Map, writes: &[(u64, &[u8])]) -> Result<(), Error> {
         match &self.out {
             Some(out) => {
                 let staged = fs::Staged::create(&self.target, out).map_err(io(out))?;
-                fs::write(staged.path(), &writes).map_err(io(out))?;
+                fs::write(staged.path(), writes).map_err(io(out))?;
                 staged.commit().map_err(io(out))?;
             }
             None => {
                 drop(map);
                 if !writes.is_empty() {
                     debug!("writing {} patches in place", writes.len());
-                    fs::write(&self.target, &writes).map_err(io(&self.target))?;
+                    fs::write(&self.target, writes).map_err(io(&self.target))?;
                 }
             }
         }
-        Ok(resolved.report)
+        Ok(())
     }
 }
 
-fn scan_scope(data: &[u8], slices: &[macho::Slice], scope: &Scope, indices: &[usize]) -> Vec<Scan> {
-    let rules = Rules::load(scope.rules);
-    trace!("scope scan over {} slices", indices.len());
-    indices
-        .iter()
-        .map(|&index| {
-            let slice = &slices[index];
-            let ranges = area_ranges(slice, &scope.area);
-            if ranges.is_empty() {
-                debug!("{} slice: no listed segment or section present", slice.arch);
-                return Scan::Missing;
-            }
-            Scan::Hits(
-                ranges
-                    .into_iter()
-                    .flat_map(|range| {
-                        let hits = rules.scan(data, range.clone());
-                        trace!(
-                            "scanned {} slice {:#x}..{:#x}: {} hits",
-                            slice.arch,
-                            range.start,
-                            range.end,
-                            hits.len()
-                        );
-                        hits
-                    })
-                    .collect(),
-            )
-        })
-        .collect()
+fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + use<> {
+    let path = path.to_path_buf();
+    move |source| Error::Io { path, source }
 }
 
-fn area_ranges(slice: &macho::Slice, area: &Area) -> Vec<std::ops::Range<usize>> {
-    match area {
-        Area::Whole => vec![slice.range.clone()],
-        Area::Places(places) => places
-            .iter()
-            .filter_map(|place| match place {
-                Place::Segment(name) => {
-                    let range = slice.segment(name);
-                    if range.is_none() {
-                        debug!("{} slice: segment {name} absent", slice.arch);
-                    }
-                    range
-                }
-                Place::Section(segment, section) => {
-                    let range = slice.section(segment, section);
-                    if range.is_none() {
-                        debug!("{} slice: section {} absent", slice.arch, place.label());
-                    }
-                    range
-                }
-            })
-            .collect(),
+fn unique<'p>(patches: impl IntoIterator<Item = &'p Patch>) -> Vec<&'p Patch> {
+    let mut unique: Vec<&Patch> = Vec::new();
+    for patch in patches {
+        if unique.contains(&patch) {
+            debug!("dropping duplicate patch {}", patch.name);
+        } else {
+            unique.push(patch);
+        }
     }
+    unique
 }
