@@ -960,6 +960,7 @@ mod patch {
     mod signature;
     mod tree;
 
+    pub(crate) use crate::config::{Arch, Matches, Place};
     pub(crate) use model::{Composite, Locator, Patch, Scope, Variant};
     pub(crate) use set::PatchSet;
 }

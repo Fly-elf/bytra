@@ -171,6 +171,7 @@ pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Vec<u8>, Vec<RuleError>> {
             )),
             Body::Source(source) => Cow::Borrowed(*source),
         };
+        compiler.new_namespace(ident);
         if let Err(error) = compiler.add_source(&*source) {
             let label = error.labels().next();
             let message = match &label {

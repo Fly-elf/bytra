@@ -97,6 +97,9 @@
 //! [`log`]: https://docs.rs/log
 //! [`env_logger`]: https://docs.rs/env_logger
 //! [`tracing-subscriber`]: https://docs.rs/tracing-subscriber
+#[cfg(not(unix))]
+compile_error!("bytra supports Unix hosts only");
+
 mod api {
     mod patch;
     mod patcher;

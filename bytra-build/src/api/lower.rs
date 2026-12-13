@@ -1,5 +1,4 @@
 use crate::codegen;
-use crate::config;
 use crate::diagnostic::Location;
 use crate::patch::{self, PatchSet};
 
@@ -7,21 +6,21 @@ pub(super) fn rules_file(index: usize) -> String {
     format!("scope_{index}.yarac")
 }
 
-impl From<config::Matches> for codegen::Matches {
-    fn from(matches: config::Matches) -> Self {
+impl From<patch::Matches> for codegen::Matches {
+    fn from(matches: patch::Matches) -> Self {
         match matches {
-            config::Matches::All => Self::All,
-            config::Matches::First => Self::First,
-            config::Matches::Exactly(n) => Self::Exactly(n),
+            patch::Matches::All => Self::All,
+            patch::Matches::First => Self::First,
+            patch::Matches::Exactly(n) => Self::Exactly(n),
         }
     }
 }
 
-impl From<&config::Place> for codegen::Place {
-    fn from(place: &config::Place) -> Self {
+impl From<&patch::Place> for codegen::Place {
+    fn from(place: &patch::Place) -> Self {
         match place {
-            config::Place::Segment(name) => Self::Segment(name.clone()),
-            config::Place::Section(segment, section) => {
+            patch::Place::Segment(name) => Self::Segment(name.clone()),
+            patch::Place::Section(segment, section) => {
                 Self::Section(segment.clone(), section.clone())
             }
         }
@@ -48,18 +47,18 @@ pub(super) fn module(set: &PatchSet) -> codegen::Module {
     }
 }
 
-fn select(arch: Option<config::Arch>) -> codegen::Select {
+fn select(arch: Option<patch::Arch>) -> codegen::Select {
     match arch {
         None => codegen::Select::Any,
-        Some(config::Arch::Arm64) => codegen::Select::Family(codegen::Family::Arm64),
-        Some(config::Arch::X86_64) => codegen::Select::Family(codegen::Family::X86_64),
-        Some(config::Arch::Arm64e) => codegen::Select::Subtype(codegen::Subtype::Arm64e),
-        Some(config::Arch::Arm64eX1) => codegen::Select::Subtype(codegen::Subtype::Arm64eX1),
-        Some(config::Arch::X86_64h) => codegen::Select::Subtype(codegen::Subtype::X86_64h),
+        Some(patch::Arch::Arm64) => codegen::Select::Family(codegen::Family::Arm64),
+        Some(patch::Arch::X86_64) => codegen::Select::Family(codegen::Family::X86_64),
+        Some(patch::Arch::Arm64e) => codegen::Select::Subtype(codegen::Subtype::Arm64e),
+        Some(patch::Arch::Arm64eX1) => codegen::Select::Subtype(codegen::Subtype::Arm64eX1),
+        Some(patch::Arch::X86_64h) => codegen::Select::Subtype(codegen::Subtype::X86_64h),
     }
 }
 
-fn area(places: &[config::Place]) -> codegen::Area {
+fn area(places: &[patch::Place]) -> codegen::Area {
     if places.is_empty() {
         return codegen::Area::Whole;
     }

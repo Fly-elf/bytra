@@ -35,6 +35,7 @@ pub struct Report {
 
 impl Report {
     /// The entries, by patch in the order first passed to `apply`, then by slice in file order.
+    #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

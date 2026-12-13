@@ -103,45 +103,47 @@ pub(super) fn read_fields(
                     errors.push(error_at(key, ConfigErrorKind::ArchWithVariants));
                 }
                 Mode::Patch { .. } => {
-                    fields.arch = keyed(
+                    fields.arch = Some(keyed(
                         &key,
                         errors,
                         string(value, span.clone(), "arch").and_then(|s| parse_arch(s, span)),
-                    );
+                    ));
                 }
             },
-            "segment" => fields.area = keyed(&key, errors, parse_segment(value, span)),
+            "segment" => fields.area = Some(keyed(&key, errors, parse_segment(value, span))),
             "signature" => {
-                fields.signature = keyed(&key, errors, parse_signature_value(value, span))
+                fields.signature = Some(keyed(&key, errors, parse_signature_value(value, span)))
             }
             "address" => {
-                fields.address = keyed(
+                fields.address = Some(keyed(
                     &key,
                     errors,
                     parse_address(value, span.clone()).map(|value| Located { value, span }),
-                );
+                ));
             }
-            "offset" => fields.offset = keyed(&key, errors, parse_offset(value, span)),
-            "data" => fields.data = keyed(&key, errors, parse_data_value(value, span, "data")),
+            "offset" => fields.offset = Some(keyed(&key, errors, parse_offset(value, span))),
+            "data" => {
+                fields.data = Some(keyed(&key, errors, parse_data_value(value, span, "data")))
+            }
             "expect" => {
-                fields.expect = keyed(
+                fields.expect = Some(keyed(
                     &key,
                     errors,
                     parse_data_value(value, span.clone(), "expect")
                         .map(|value| Located { value, span }),
-                );
+                ));
             }
-            "asm" => fields.asm = keyed(&key, errors, parse_asm_value(value, span)),
-            "matches" => fields.matches = keyed(&key, errors, parse_matches(value, span)),
+            "asm" => fields.asm = Some(keyed(&key, errors, parse_asm_value(value, span))),
+            "matches" => fields.matches = Some(keyed(&key, errors, parse_matches(value, span))),
             "skip_unmatched" => {
-                fields.skip_unmatched = keyed(
+                fields.skip_unmatched = Some(keyed(
                     &key,
                     errors,
                     match value {
                         DeValue::Boolean(flag) => Ok(*flag),
                         _ => Err(wrong_type(span, "skip_unmatched", "a boolean")),
                     },
-                );
+                ));
             }
             "x1" if matches!(mode, Mode::Variant(Arch::Arm64e))
                 && matches!(value, DeValue::Table(_)) =>
@@ -158,9 +160,9 @@ fn keyed<T>(
     key: &Range<usize>,
     errors: &mut Vec<ConfigError>,
     result: Result<T, ConfigError>,
-) -> Option<Keyed<T>> {
-    Some(Keyed {
+) -> Keyed<T> {
+    Keyed {
         key: key.clone(),
         value: result.map_err(|error| errors.push(error)).ok(),
-    })
+    }
 }
