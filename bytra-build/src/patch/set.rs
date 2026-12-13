@@ -79,7 +79,7 @@ impl PatchSet {
         &self.patches
     }
 
-    #[expect(dead_code, reason = "skeleton")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
     pub(crate) fn composites(&self) -> &[Composite] {
         &self.composites
     }

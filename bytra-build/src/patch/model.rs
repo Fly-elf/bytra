@@ -18,7 +18,7 @@ impl Patch {
     }
 }
 
-#[expect(dead_code, reason = "skeleton")]
+#[cfg_attr(not(test), expect(dead_code, reason = "skeleton"))]
 pub(crate) struct Composite {
     pub(crate) name: String,
     pub(crate) location: Location,
