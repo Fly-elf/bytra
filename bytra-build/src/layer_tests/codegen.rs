@@ -1993,3 +1993,87 @@ fn a_private_leaf_invalid_as_a_name_adds_no_error_next_to_valid_publics() {
         "{src}"
     );
 }
+
+fn idents(module: &Module) -> Vec<String> {
+    consts(&source(module)).into_iter().map(|c| c.0).collect()
+}
+
+#[test]
+fn a_private_identifier_taken_by_a_public_one_gets_a_trailing_underscore() {
+    let module = mixed(vec![private("f.toml::p"), simple("__leaf_0")], vec![]);
+    assert_eq!(idents(&module), ["__LEAF_0_", "__LEAF_0"]);
+}
+
+#[test]
+fn a_private_identifier_keeps_adding_underscores_until_free() {
+    let module = mixed(
+        vec![
+            private("f.toml::p"),
+            simple("__leaf_0"),
+            simple("__LEAF_0_"),
+            simple("__leaf_0__"),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        idents(&module),
+        ["__LEAF_0___", "__LEAF_0", "__LEAF_0_", "__LEAF_0__"]
+    );
+}
+
+#[test]
+fn a_composite_may_take_a_private_identifier_name() {
+    let module = mixed(
+        vec![simple("a"), private("f.toml::p")],
+        vec![composite("__leaf_1", None, &[0, 1])],
+    );
+    let src = source(&module);
+    assert_eq!(
+        consts(&src),
+        [
+            ("A".to_owned(), true),
+            ("__LEAF_1_".to_owned(), false),
+            ("__LEAF_1".to_owned(), true),
+        ],
+        "{src}"
+    );
+    assert!(
+        composite_const(&src, "__LEAF_1").ends_with("const{&[A,__LEAF_1_]})"),
+        "{src}"
+    );
+}
+
+#[test]
+fn several_displaced_private_identifiers_stay_distinct() {
+    let module = mixed(
+        vec![
+            private("f.toml::a"),
+            private("f.toml::b"),
+            simple("__leaf_0"),
+            simple("__leaf_1"),
+        ],
+        vec![composite("g", None, &[0, 1])],
+    );
+    let src = source(&module);
+    assert_eq!(
+        idents(&module),
+        ["__LEAF_0_", "__LEAF_1_", "__LEAF_0", "__LEAF_1", "G"],
+        "{src}"
+    );
+    assert!(
+        composite_const(&src, "G").ends_with("const{&[__LEAF_0_,__LEAF_1_]})"),
+        "{src}"
+    );
+}
+
+#[test]
+fn a_displaced_private_leaf_keeps_its_name_string() {
+    let module = mixed(vec![private("f.toml::p"), simple("__leaf_0")], vec![]);
+    assert_eq!(leaf_name(&source(&module), "__LEAF_0_"), "f.toml::p");
+}
+
+#[test]
+fn a_name_error_hides_the_private_identifier_choice() {
+    let module = mixed(vec![private("f.toml::p"), simple("1bad")], vec![]);
+    assert_eq!(name_errors(&module), vec![invalid(1, "1bad")]);
+}
