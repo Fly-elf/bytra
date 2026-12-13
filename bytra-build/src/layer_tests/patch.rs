@@ -4774,17 +4774,6 @@ fn assert_in(diagnostic: &Diagnostic, fx: &Fixture, rel: &str, src: &str, fragme
     assert_located(diagnostic, &path_of(fx, rel), line, &[column, column + 1]);
 }
 
-/// Asserts `diagnostic` sits in file `rel` on the line of the first `fragment` of `src`.
-fn assert_on_line_of(diagnostic: &Diagnostic, fx: &Fixture, rel: &str, src: &str, fragment: &str) {
-    let (line, _) = at_fragment(src, fragment);
-    let found = diagnostic
-        .location
-        .as_ref()
-        .unwrap_or_else(|| panic!("no location: {diagnostic:?}"));
-    assert_eq!(found.path, path_of(fx, rel), "{diagnostic:?}");
-    assert_eq!(found.line, line, "{diagnostic:?}");
-}
-
 fn public_names(set: &PatchSet) -> Vec<&str> {
     set.patches()
         .iter()
@@ -4827,11 +4816,17 @@ fn files_after_root(fx: &Fixture, set: &PatchSet) -> Vec<PathBuf> {
     sorted(files)
 }
 
-fn clash(name: &str, first: &str, second: &str, rename: &str) -> String {
+fn clash(name: &str, first: &str, second: &str, hint: &str) -> String {
     format!(
         "patch `{name}` is in `{first}` and `{second}`; import one under another name: \
-         {{ new_name = \"{rename}::{name}\" }}"
+         {{ new_name = \"{hint}\" }}"
     )
+}
+
+/// Asserts `diagnostic` sits in file `rel` exactly at the first `fragment` of its source `src`.
+fn assert_exactly_at(diagnostic: &Diagnostic, fx: &Fixture, rel: &str, src: &str, fragment: &str) {
+    let (line, column) = at_fragment(src, fragment);
+    assert_located(diagnostic, &path_of(fx, rel), line, &[column]);
 }
 
 fn base_conflict(file: &str, setting: &str, first: &str, second: &str) -> String {
@@ -5213,7 +5208,7 @@ fn load_names_a_missing_file_relative_to_the_root_dir() {
 }
 
 #[test]
-fn load_reports_a_missing_rename_target_file_on_its_entry() {
+fn load_reports_a_missing_rename_target_file_at_its_value() {
     let root = "include = [\n    { x = \"gone.toml::p\" },\n]\n";
     let (fx, diagnostics) = tree_err(root, &[]);
 
@@ -5223,7 +5218,7 @@ fn load_reports_a_missing_rename_target_file_on_its_entry() {
         "{}",
         found.message
     );
-    assert_on_line_of(found, &fx, FILE_NAME, root, "gone.toml");
+    assert_in(found, &fx, FILE_NAME, root, "\"gone.toml::p\"");
 }
 
 #[test]
@@ -5404,7 +5399,7 @@ fn load_reports_a_rename_that_closes_an_include_cycle() {
         found.message,
         "includes form a cycle: patches.toml → a.toml → patches.toml"
     );
-    assert_on_line_of(found, &fx, "a.toml", a, "patches.toml::p");
+    assert_in(found, &fx, "a.toml", a, "\"patches.toml::p\"");
 }
 
 #[test]
@@ -5453,18 +5448,91 @@ fn load_resolves_an_included_files_paths_against_the_bases_it_inherits() {
 }
 
 #[test]
-fn load_resolves_paths_against_the_root_dir_when_no_file_sets_a_base() {
+fn load_resolves_paths_against_the_files_own_dir_when_no_file_sets_a_base() {
     let fx = tree_in(
         FILE_NAME,
         &include(&["sub/a.toml"]),
         &[("sub/a.toml", &patch_using("data", "\"@blob.bin\""))],
     );
-    put(&fx, "blob.bin", &BLOB);
-    put(&fx, "sub/blob.bin", &[0xbb]);
+    put(&fx, "sub/blob.bin", &BLOB);
+    put(&fx, "blob.bin", &[0xbb]);
 
     let set = PatchSet::load(&fx.root).unwrap_or_else(|d| panic!("{d:?}"));
 
     assert_eq!(data_of(&set), [BLOB.to_vec()]);
+}
+
+#[test]
+fn load_resolves_paths_against_the_own_dir_of_a_file_included_through_a_file_without_settings() {
+    let a = format!("{}{}", include(&["deep/b.toml"]), leaf("a"));
+    let fx = tree_in(
+        FILE_NAME,
+        &include(&["sub/a.toml"]),
+        &[
+            ("sub/a.toml", &a),
+            ("sub/deep/b.toml", &patch_using("data", "\"@blob.bin\"")),
+        ],
+    );
+    put(&fx, "sub/deep/blob.bin", &BLOB);
+    put(&fx, "sub/blob.bin", &[0xaa]);
+    put(&fx, "blob.bin", &[0xbb]);
+
+    let set = PatchSet::load(&fx.root).unwrap_or_else(|d| panic!("{d:?}"));
+
+    assert_eq!(data_of(&set)[1], BLOB.to_vec());
+}
+
+#[test]
+fn load_reports_a_file_reached_with_and_without_an_inherited_base() {
+    let y = format!("data = \"two\"\n{}", include(&["../x.toml"]));
+    let (fx, diagnostics) = tree_err(
+        &include(&["x.toml", "sub/y.toml"]),
+        &[
+            ("x.toml", &patch_using("data", "\"@blob.bin\"")),
+            ("sub/y.toml", &y),
+        ],
+    );
+
+    let found = only(&diagnostics);
+    assert_eq!(
+        found.message,
+        base_conflict("x.toml", "data", "patches.toml", "sub/y.toml")
+    );
+    assert_in(found, &fx, "sub/y.toml", &y, "\"../x.toml\"");
+}
+
+#[test]
+fn load_follows_no_link_of_a_file_with_config_errors() {
+    let a = format!("{}{}bogus = 1\n", include(&["gone.toml"]), leaf("p"));
+    let (fx, diagnostics) = tree_err(&include(&["a.toml"]), &[("a.toml", &a)]);
+
+    let found = only(&diagnostics);
+    assert_exactly_at(found, &fx, "a.toml", &a, "bogus");
+}
+
+#[test]
+fn load_locates_a_renamed_patch_at_its_rename_key() {
+    let root = "include = [\n    { n = \"a.toml::p\" },\n]\n";
+    let (fx, set) = tree_ok(root, &[("a.toml", &leaf("p"))]);
+
+    let (line, column) = at_fragment(root, "n =");
+    assert_eq!(
+        Some(set.patches()[0].location.clone()),
+        location(&fx.root, line, column)
+    );
+}
+
+#[test]
+fn load_locates_a_renamed_composite_at_its_rename_key() {
+    let root = "include = [\n    { both = \"x.toml::g\" },\n]\n";
+    let x = file(&[leaf("p"), composite("g", &["p"])]);
+    let (fx, set) = tree_ok(root, &[("x.toml", &x)]);
+
+    let (line, column) = at_fragment(root, "both =");
+    assert_eq!(
+        Some(set.composites()[0].location.clone()),
+        location(&fx.root, line, column)
+    );
 }
 
 #[test]
@@ -5714,7 +5782,7 @@ fn load_reports_a_clash_of_two_included_files_without_a_rename() {
     assert_eq!(clashes.len(), 1, "{diagnostics:?}");
     assert_eq!(
         clashes[0].message,
-        clash("timeout", "net.toml", "net-v1.toml", "net-v1.toml")
+        clash("timeout", "net.toml", "net-v1.toml", "net-v1.toml::timeout")
     );
     assert_in(clashes[0], &fx, FILE_NAME, &root, "\"net-v1.toml\"");
 }
@@ -5730,7 +5798,7 @@ fn load_reports_a_clash_at_the_entry_bringing_the_second_patch() {
     let found = only(&diagnostics);
     assert_eq!(
         found.message,
-        clash("timeout", "dup-a.toml", "dup-b.toml", "dup-b.toml")
+        clash("timeout", "dup-a.toml", "dup-b.toml", "dup-b.toml::timeout")
     );
     assert_in(found, &fx, FILE_NAME, &root, "\"dup-b.toml\"");
 }
@@ -5743,7 +5811,7 @@ fn load_reports_a_clash_with_an_own_patch_at_the_include_entry() {
     let found = only(&diagnostics);
     assert_eq!(
         found.message,
-        clash("timeout", "patches.toml", "a.toml", "a.toml")
+        clash("timeout", "patches.toml", "a.toml", "a.toml::timeout")
     );
     assert_in(found, &fx, FILE_NAME, &root, "\"a.toml\"");
 }
@@ -5761,7 +5829,10 @@ fn load_names_the_directly_included_file_in_the_rename_hint_of_a_clash() {
     );
 
     let found = only(&diagnostics);
-    assert_eq!(found.message, clash("x", "a.toml", "deep/c.toml", "b.toml"));
+    assert_eq!(
+        found.message,
+        clash("x", "a.toml", "deep/c.toml", "b.toml::x")
+    );
     assert_in(found, &fx, FILE_NAME, &root, "\"b.toml\"");
 }
 
@@ -5776,7 +5847,7 @@ fn load_reports_a_clash_of_two_files_of_one_dir_at_the_dir_entry() {
     let found = only(&diagnostics);
     assert_eq!(
         found.message,
-        clash("x", "dir/a.toml", "dir/b.toml", "dir/b.toml")
+        clash("x", "dir/a.toml", "dir/b.toml", "dir/b.toml::x")
     );
     assert_in(found, &fx, FILE_NAME, &root, "\"dir\"");
 }
@@ -5793,11 +5864,11 @@ fn load_reports_a_clash_inside_an_included_file_in_that_file() {
         ],
     );
 
-    let expected = clash("x", "sub/a.toml", "sub/b.toml", "b.toml");
-    let found = diagnostics
-        .iter()
-        .find(|d| d.message == expected)
-        .unwrap_or_else(|| panic!("no {expected:?} in {diagnostics:?}"));
+    let found = only(&diagnostics);
+    assert_eq!(
+        found.message,
+        clash("x", "sub/a.toml", "sub/b.toml", "b.toml::x")
+    );
     assert_in(found, &fx, "sub/s.toml", &s, "\"b.toml\"");
 }
 
@@ -5814,7 +5885,7 @@ fn load_reports_a_name_clashing_three_ways_once() {
     );
 
     let found = only(&diagnostics);
-    assert_eq!(found.message, clash("x", "a.toml", "b.toml", "b.toml"));
+    assert_eq!(found.message, clash("x", "a.toml", "b.toml", "b.toml::x"));
     assert_in(found, &fx, FILE_NAME, &root, "\"b.toml\"");
 }
 
@@ -5894,7 +5965,7 @@ fn load_reports_a_patch_renamed_twice_in_one_file() {
         found.message,
         "patch `p` of `a.toml` is renamed twice: `x` and `y`"
     );
-    assert_on_line_of(found, &fx, FILE_NAME, root, "{ y =");
+    assert_exactly_at(found, &fx, FILE_NAME, root, "y =");
 }
 
 #[test]
@@ -5906,14 +5977,11 @@ fn load_reports_a_rename_clashing_with_an_own_patch() {
     let (fx, diagnostics) = tree_err(&root, &[("a.toml", &leaf("q"))]);
 
     let found = only(&diagnostics);
-    assert!(
-        found
-            .message
-            .starts_with("patch `p` is in `patches.toml` and `a.toml`"),
-        "{}",
-        found.message
+    assert_eq!(
+        found.message,
+        clash("p", "patches.toml", "a.toml", "a.toml::q")
     );
-    assert_on_line_of(found, &fx, FILE_NAME, &root, "{ p =");
+    assert_exactly_at(found, &fx, FILE_NAME, &root, "p =");
 }
 
 #[test]
@@ -5979,10 +6047,17 @@ fn load_resolves_bare_children_through_the_files_own_includes() {
 #[test]
 fn load_reports_a_composite_cycle_across_files() {
     let root = composite("y", &["a.toml::x"]);
-    let (_fx, diagnostics) = tree_err(&root, &[("a.toml", &composite("x", &["patches.toml::y"]))]);
+    let a = composite("x", &["patches.toml::y"]);
+    let (fx, diagnostics) = tree_err(&root, &[("a.toml", &a)]);
 
-    assert_eq!(cycles(&diagnostics).len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let found = only(&diagnostics);
+    let path = cycle_path(found);
+    if path == ["y", "x", "y"] {
+        assert_in(found, &fx, "a.toml", &a, "\"patches.toml::y\"");
+    } else {
+        assert_eq!(path, ["x", "y", "x"]);
+        assert_in(found, &fx, FILE_NAME, &root, "\"a.toml::x\"");
+    }
 }
 
 #[test]
