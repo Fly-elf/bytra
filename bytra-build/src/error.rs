@@ -1,5 +1,6 @@
 use std::{fmt, ops::Range, path::PathBuf};
 
+use crate::config::Arch;
 use crate::diagnostic::Diagnostic;
 
 #[derive(thiserror::Error)]
@@ -36,6 +37,7 @@ impl fmt::Debug for Error {
 pub(crate) struct ConfigError {
     pub(crate) span: Range<usize>,
     pub(crate) kind: ConfigErrorKind,
+    pub(crate) variant: Option<Arch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -93,6 +95,25 @@ pub(crate) enum ConfigErrorKind {
     AddressNeedsArch,
     #[error("`address` excludes `{0}`")]
     AddressExcludes(&'static str),
+    #[expect(dead_code, reason = "skeleton")]
+    #[error(
+        "`{0}` is not an arch variant: use `arm64`, `x86_64`, `arm64e`, `\"arm64e.x1\"` or `x86_64h`"
+    )]
+    UnknownVariant(String),
+    #[expect(dead_code, reason = "skeleton")]
+    #[error(
+        "quote the subtype as in `[name.\"arm64e.x1\"]`: unquoted, `arm64e.x1` is two nested tables"
+    )]
+    SubtypeNeedsQuotes,
+    #[expect(dead_code, reason = "skeleton")]
+    #[error("`arch` and arch variants exclude each other")]
+    ArchWithVariants,
+    #[expect(dead_code, reason = "skeleton")]
+    #[error("a variant takes its arch from its name: remove `arch`")]
+    ArchInVariant,
+    #[expect(dead_code, reason = "skeleton")]
+    #[error("`description` belongs to the patch, not to a variant")]
+    DescriptionInVariant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

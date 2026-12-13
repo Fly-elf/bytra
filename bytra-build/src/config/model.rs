@@ -1,4 +1,4 @@
-use std::{ops::Range, path::PathBuf};
+use std::{fmt, ops::Range, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
@@ -16,6 +16,11 @@ pub(crate) struct Settings {
 pub(crate) struct PatchDef {
     pub(crate) name: Spanned<String>,
     pub(crate) description: Option<String>,
+    pub(crate) variants: Vec<VariantDef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VariantDef {
     pub(crate) arch: Option<Arch>,
     pub(crate) locator: Locator,
     pub(crate) content: Content,
@@ -63,6 +68,13 @@ pub(crate) enum Arch {
     Arm64e,
     Arm64eX1,
     X86_64h,
+}
+
+impl fmt::Display for Arch {
+    #[expect(unused_variables, reason = "skeleton")]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        todo!()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

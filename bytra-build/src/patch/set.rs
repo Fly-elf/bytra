@@ -11,7 +11,9 @@ use super::files::Files;
 use super::place::{Places, locate};
 use super::signature::{self, RuleSource, Yars};
 use super::{Locator, Patch, Scope, Variant};
-use crate::config::{self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value};
+use crate::config::{
+    self, Arch, Config, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef,
+};
 use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
@@ -21,7 +23,7 @@ pub(crate) struct PatchSet {
     warnings: Vec<Diagnostic>,
 }
 
-// Indices into `Files` of the patch's signature, content and `expect` files.
+// Indices into `Files` of a variant's signature, content and `expect` files.
 type FileIndices = (Option<usize>, Option<usize>, Option<usize>);
 
 struct Build<'a> {
@@ -32,7 +34,8 @@ struct Build<'a> {
     sources: Vec<Vec<RuleSource>>,
     patches: Vec<Patch>,
     stubs: Vec<AsmStub>,
-    expects: Vec<(usize, Location)>,
+    // (patch, variant, location of its `expect` value)
+    expects: Vec<(usize, usize, Location)>,
     warnings: Vec<Diagnostic>,
 }
 
@@ -99,7 +102,7 @@ fn parse_config(root: &Path, source: &str) -> Result<Config, Vec<Diagnostic>> {
     })
 }
 
-fn read_files(root: &Path, config: &Config) -> (Files, Vec<FileIndices>) {
+fn read_files(root: &Path, config: &Config) -> (Files, Vec<Vec<FileIndices>>) {
     let dir = root.parent().unwrap_or(Path::new(""));
     let base = |setting: Option<&Spanned<PathBuf>>| {
         setting.map_or_else(|| dir.to_path_buf(), |path| dir.join(&path.value))
@@ -108,42 +111,46 @@ fn read_files(root: &Path, config: &Config) -> (Files, Vec<FileIndices>) {
     let data_dir = base(config.settings.data.as_ref());
 
     let mut files = Files::default();
+    let mut read = |def: &VariantDef| {
+        let signature = match &def.locator {
+            config::Locator::Signature {
+                signature: Signature::File { path, .. },
+                ..
+            } => Some(files.read(&rules_dir.join(&path.value))),
+            config::Locator::Signature { .. } | config::Locator::Address(_) => None,
+        };
+        let content = match &def.content {
+            Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
+                Some(files.read(&data_dir.join(&path.value)))
+            }
+            Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
+        };
+        let expect = match &def.expect {
+            Some(Spanned {
+                value: Value::File(path),
+                ..
+            }) => Some(files.read(&data_dir.join(&path.value))),
+            Some(_) | None => None,
+        };
+        (signature, content, expect)
+    };
     let reads = config
         .patches
         .iter()
-        .map(|def| {
-            let signature = match &def.locator {
-                config::Locator::Signature {
-                    signature: Signature::File { path, .. },
-                    ..
-                } => Some(files.read(&rules_dir.join(&path.value))),
-                config::Locator::Signature { .. } | config::Locator::Address(_) => None,
-            };
-            let content = match &def.content {
-                Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
-                    Some(files.read(&data_dir.join(&path.value)))
-                }
-                Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
-            };
-            let expect = match &def.expect {
-                Some(Spanned {
-                    value: Value::File(path),
-                    ..
-                }) => Some(files.read(&data_dir.join(&path.value))),
-                Some(_) | None => None,
-            };
-            (signature, content, expect)
-        })
+        .map(|def| def.variants.iter().map(&mut read).collect())
         .collect();
     (files, reads)
 }
 
 impl<'a> Build<'a> {
-    fn new(places: Places<'a>, reads: &[FileIndices]) -> Self {
+    fn new(places: Places<'a>, reads: &[Vec<FileIndices>]) -> Self {
         let mut failures = Failures::default();
         let yars = signature::parse_yars(
             places,
-            reads.iter().filter_map(|(signature, _, _)| *signature),
+            reads
+                .iter()
+                .flatten()
+                .filter_map(|(signature, _, _)| *signature),
             &mut failures,
         );
         Self {
@@ -159,7 +166,27 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn add(&mut self, def: PatchDef, (signature_file, content_file, expect_file): FileIndices) {
+    fn add(&mut self, def: PatchDef, reads: Vec<FileIndices>) {
+        let location = locate(self.places.root, self.places.source, def.name.span.start);
+        let mut variants = Vec::with_capacity(def.variants.len());
+        for (variant, files) in def.variants.into_iter().zip(reads) {
+            variants.push(self.variant(&def.name.value, variants.len(), variant, files));
+        }
+        self.patches.push(Patch {
+            location,
+            name: def.name.value,
+            description: def.description,
+            variants,
+        });
+    }
+
+    fn variant(
+        &mut self,
+        patch: &str,
+        index: usize,
+        def: VariantDef,
+        (signature_file, content_file, expect_file): FileIndices,
+    ) -> Variant {
         let locator = match def.locator {
             config::Locator::Signature {
                 signature,
@@ -169,8 +196,8 @@ impl<'a> Build<'a> {
                 skip_unmatched,
             } => {
                 trace!(
-                    "patch {}: arch {:?}, area {:?}, locator signature",
-                    def.name.value, def.arch, area
+                    "patch {patch}: arch {:?}, area {:?}, locator signature",
+                    def.arch, area
                 );
                 let scope = self.scope_of(def.arch, area);
                 let ident = format!("p{}", self.sources[scope].len());
@@ -191,21 +218,16 @@ impl<'a> Build<'a> {
                     skip_unmatched,
                 }
             }
-            config::Locator::Address(address) => self.address(&def.name.value, address),
+            config::Locator::Address(address) => self.address(patch, address),
         };
-        let data = self.content(def.content, def.arch, content_file);
-        let expect = self.expect(def.expect, expect_file);
-        self.patches.push(Patch {
-            location: locate(self.places.root, self.places.source, def.name.span.start),
-            name: def.name.value,
-            description: def.description,
-            variants: vec![Variant {
-                arch: def.arch,
-                locator,
-                data,
-                expect,
-            }],
-        });
+        let data = self.content(def.content, def.arch, index, content_file);
+        let expect = self.expect(def.expect, index, expect_file);
+        Variant {
+            arch: def.arch,
+            locator,
+            data,
+            expect,
+        }
     }
 
     fn address(&mut self, patch: &str, address: Spanned<u64>) -> Locator {
@@ -216,11 +238,12 @@ impl<'a> Build<'a> {
     fn expect(
         &mut self,
         value: Option<Spanned<Value<Vec<u8>>>>,
+        variant: usize,
         file: Option<usize>,
     ) -> Option<Vec<u8>> {
         let Spanned { value, span } = value?;
         self.expects
-            .push((self.patches.len(), self.places.value(&span)));
+            .push((self.patches.len(), variant, self.places.value(&span)));
         Some(match value {
             Value::Inline(bytes) => bytes,
             Value::File(path) => {
@@ -231,8 +254,8 @@ impl<'a> Build<'a> {
     }
 
     fn warn_short_expects(&mut self) {
-        for (patch, location) in self.expects.drain(..) {
-            let variant = &self.patches[patch].variants[0];
+        for (patch, variant, location) in self.expects.drain(..) {
+            let variant = &self.patches[patch].variants[variant];
             let expect = variant.expect.as_ref().map_or(0, Vec::len);
             if expect < variant.data.len() {
                 self.warnings.push(at(
@@ -263,7 +286,13 @@ impl<'a> Build<'a> {
         self.scopes.len() - 1
     }
 
-    fn content(&mut self, content: Content, arch: Option<Arch>, file: Option<usize>) -> Vec<u8> {
+    fn content(
+        &mut self,
+        content: Content,
+        arch: Option<Arch>,
+        variant: usize,
+        file: Option<usize>,
+    ) -> Vec<u8> {
         match content {
             Content::Data(Value::Inline(data)) => data,
             Content::Data(Value::File(path)) => {
@@ -276,6 +305,7 @@ impl<'a> Build<'a> {
                     self.places,
                     &mut self.failures,
                     self.patches.len(),
+                    variant,
                     arch,
                     value,
                     file,

@@ -84,7 +84,11 @@ fn in_file_order<'a, 'i>(table: &'a DeTable<'i>) -> Vec<Entry<'a, 'i>> {
 }
 
 fn error_at(span: Range<usize>, kind: ConfigErrorKind) -> ConfigError {
-    ConfigError { span, kind }
+    ConfigError {
+        span,
+        kind,
+        variant: None,
+    }
 }
 
 fn wrong_type(span: Range<usize>, key: &'static str, expected: &'static str) -> ConfigError {

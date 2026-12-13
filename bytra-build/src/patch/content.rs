@@ -12,6 +12,7 @@ use crate::error::{AsmError, AsmErrorKind};
 
 pub(super) struct AsmStub {
     patch: usize,
+    variant: usize,
     isa: Isa,
     text: String,
     span: Range<usize>,
@@ -49,6 +50,7 @@ pub(super) fn asm_stub(
     places: Places<'_>,
     failures: &mut Failures,
     patch: usize,
+    variant: usize,
     arch: Arch,
     value: Value<Spanned<String>>,
     file: Option<usize>,
@@ -68,6 +70,7 @@ pub(super) fn asm_stub(
     };
     Some(AsmStub {
         patch,
+        variant,
         isa: isa_of(arch),
         text,
         span,
@@ -111,7 +114,7 @@ pub(super) fn assemble(
                         stub.patch,
                         bytes.len()
                     );
-                    patches[stub.patch].variants[0].data = bytes;
+                    patches[stub.patch].variants[stub.variant].data = bytes;
                 }
             }
             Err(errors) => {

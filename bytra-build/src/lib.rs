@@ -549,7 +549,7 @@ mod config {
 
     pub(crate) use model::{
         Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned,
-        Value,
+        Value, VariantDef,
     };
     pub(crate) use parse::parse;
 }

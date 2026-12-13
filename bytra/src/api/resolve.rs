@@ -294,6 +294,11 @@ fn finish(outcome: Outcome) -> Result<Resolved, Vec<PatchError>> {
     })
 }
 
+#[expect(dead_code, unused_variables, reason = "skeleton")]
+fn serving(variants: &'static [Variant], arch: Arch) -> Option<&'static Variant> {
+    todo!()
+}
+
 fn selects(select: Select, arch: Arch) -> bool {
     match select {
         Select::Any => true,

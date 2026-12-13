@@ -12,6 +12,7 @@ use super::{
 use crate::{
     config::{
         Arch, Content, Locator, Matches, PatchDef, Place, Signature, Spanned as Located, Value,
+        VariantDef,
     },
     error::{ConfigError, ConfigErrorKind},
 };
@@ -174,22 +175,24 @@ fn build(name: Located<String>, fields: Fields) -> Option<PatchDef> {
     Some(PatchDef {
         name,
         description: fields.description,
-        arch: fields.arch,
-        locator: match fields.address {
-            Some(address) => Locator::Address(address),
-            None => Locator::Signature {
-                signature: fields.signature?,
-                area: fields.area,
-                offset: fields.offset,
-                matches: fields.matches,
-                skip_unmatched: fields.skip_unmatched,
+        variants: vec![VariantDef {
+            arch: fields.arch,
+            locator: match fields.address {
+                Some(address) => Locator::Address(address),
+                None => Locator::Signature {
+                    signature: fields.signature?,
+                    area: fields.area,
+                    offset: fields.offset,
+                    matches: fields.matches,
+                    skip_unmatched: fields.skip_unmatched,
+                },
             },
-        },
-        content: match (fields.data, fields.asm) {
-            (Some(value), _) => Content::Data(value),
-            (None, Some(value)) => Content::Asm(value),
-            (None, None) => return None,
-        },
-        expect: fields.expect,
+            content: match (fields.data, fields.asm) {
+                (Some(value), _) => Content::Data(value),
+                (None, Some(value)) => Content::Asm(value),
+                (None, None) => return None,
+            },
+            expect: fields.expect,
+        }],
     })
 }

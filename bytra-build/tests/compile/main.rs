@@ -8,3 +8,4 @@ mod files;
 mod generated;
 mod harness;
 mod rerun;
+mod variants;
