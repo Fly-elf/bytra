@@ -4,6 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Compiles a TOML patch file into Rust constants from a build script, for the bytra Mach-O patching toolkit"
+keywords = ["mach-o", "patch", "build-script", "codegen", "yara"]
+categories = ["development-tools::build-utils"]
 
 [dependencies]
 object = { workspace = true, features = ["read_core", "elf"] }

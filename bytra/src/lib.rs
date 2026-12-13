@@ -10,6 +10,8 @@
 //! Every patch is resolved before anything is written: when one fails, the target is left
 //! untouched and the [`Error`] lists every failure, not just the first.
 //!
+//! The patcher runs on macOS hosts; Windows is not supported.
+//!
 //! # Examples
 //!
 //! `patches.toml`, next to `Cargo.toml`:
@@ -97,6 +99,9 @@
 //! [`log`]: https://docs.rs/log
 //! [`env_logger`]: https://docs.rs/env_logger
 //! [`tracing-subscriber`]: https://docs.rs/tracing-subscriber
+#[cfg(not(unix))]
+compile_error!("bytra supports Unix hosts only");
+
 mod api {
     mod patch;
     mod patcher;

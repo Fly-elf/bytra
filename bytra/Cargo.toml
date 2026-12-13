@@ -4,6 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Applies static patches to Mach-O binaries: the runtime of the bytra patching toolkit"
+keywords = ["mach-o", "patch", "binary", "macos", "yara"]
+categories = ["development-tools"]
 
 [dependencies]
 yara-x.workspace = true

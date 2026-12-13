@@ -3,8 +3,8 @@ use crate::macho::Arch;
 /// What [`Patcher::apply`](crate::Patcher::apply) did: one [`Entry`] per patch and selected slice.
 ///
 /// With [`skip_unmatched`](crate::Patcher::skip_unmatched), a signature that no longer matches
-/// shows up here only, as [`Status::Skipped`]. Applying a patch that sets `expect` a second time
-/// shows [`Status::AlreadyApplied`].
+/// shows up here only, as [`Status::Skipped`]. Applying a patch again shows
+/// [`Status::AlreadyApplied`] when `expect` and the locator allow it.
 ///
 /// A composite has no entries of its own: its children appear, each under its own name.
 ///
@@ -35,6 +35,7 @@ pub struct Report {
 
 impl Report {
     /// The entries, by patch in the order first passed to `apply`, then by slice in file order.
+    #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -74,7 +75,11 @@ pub enum Status {
     Skipped,
     /// Every write already holds the patch's content; nothing was written.
     ///
-    /// Detected only for patches that set `expect`, so applying one twice reports this the
-    /// second time.
+    /// Detected only for patches that set `expect` and whose locator finds the place again after
+    /// the write: an `address`, or a signature that does not cover the written bytes (a `??` over
+    /// them, or an `offset` past the match). A signature that covers them no longer matches on
+    /// the second run, which fails with
+    /// [`MatchCount`](crate::PatchErrorKind::MatchCount), or is [`Skipped`](Status::Skipped) when
+    /// unmatched slices are skipped.
     AlreadyApplied,
 }

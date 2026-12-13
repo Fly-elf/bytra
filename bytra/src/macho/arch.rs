@@ -31,7 +31,7 @@ pub enum Arch {
     Arm64,
     /// ARM64 with pointer authentication (`arm64e`, subtype 2), as in current macOS system binaries.
     Arm64e,
-    /// `arm64e` built for newer AArch64 extensions (`arm64e.x1`, subtype 12).
+    /// `arm64e` built for newer `AArch64` extensions (`arm64e.x1`, subtype 12).
     Arm64eX1,
     /// Base 64-bit Intel (`x86_64`, subtype 3).
     X86_64,
