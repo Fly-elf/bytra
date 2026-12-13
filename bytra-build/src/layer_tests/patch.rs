@@ -6813,3 +6813,141 @@ fn load_names_private_leaves_of_a_relative_root_relative_to_its_dir() {
         },
     );
 }
+
+/// The root (`setting = "one"`) and `z.toml` (`setting = "two"`) both reach `y.toml`, which sets
+/// nothing, defines `p` and includes `x.toml` (its `[p]` renamed `[x]`); `z.toml` reaches `y.toml`
+/// through `z_entry`, `z_rest` follows.
+fn chain(setting: &str, z_entry: &str, z_rest: &str, x: &str) -> (Fixture, String) {
+    let z = format!("{setting} = \"two\"\ninclude = [\n    {z_entry},\n]\n{z_rest}");
+    let fx = tree_in(
+        FILE_NAME,
+        &format!("{setting} = \"one\"\n{}", include(&["y.toml", "z.toml"])),
+        &[
+            ("z.toml", &z),
+            ("y.toml", &format!("{}{}", include(&["x.toml"]), leaf("p"))),
+            ("x.toml", &x.replace("[p]", "[x]")),
+        ],
+    );
+    (fx, z)
+}
+
+#[test]
+fn load_reports_a_base_conflict_carried_through_a_file_without_the_setting() {
+    let cases = [
+        ("rules", patch_using("signature", "\"@f\"")),
+        ("data", patch_using("data", "\"@f\"")),
+    ];
+    for (setting, x) in cases {
+        let (fx, z) = chain(setting, "\"y.toml\"", "", &x);
+
+        let Err(diagnostics) = PatchSet::load(&fx.root) else {
+            panic!("{setting}: loaded");
+        };
+
+        let found = only(&diagnostics);
+        assert_eq!(
+            found.message,
+            base_conflict("x.toml", setting, "patches.toml", "z.toml"),
+            "{setting}"
+        );
+        assert_in(found, &fx, "z.toml", &z, "\"y.toml\"");
+    }
+}
+
+#[test]
+fn load_accepts_two_carried_bases_for_a_file_that_resolves_nothing_through_them() {
+    let (fx, _) = chain("data", "\"y.toml\"", "", &leaf("q"));
+
+    let set = PatchSet::load(&fx.root).unwrap_or_else(|d| panic!("{d:?}"));
+
+    assert_eq!(sorted(patch_names(&set)), ["p", "q"]);
+}
+
+#[test]
+fn load_accepts_two_carried_bases_of_a_setting_the_file_does_not_use() {
+    let cases = [
+        ("rules", patch_using("data", "\"@blob.bin\"")),
+        ("data", patch_using("signature", "\"@one.yar\"")),
+    ];
+    for (setting, x) in cases {
+        let (fx, _) = chain(setting, "\"y.toml\"", "", &x);
+        put(&fx, "blob.bin", &BLOB);
+        put(&fx, "one.yar", ONE.as_bytes());
+
+        let result = PatchSet::load(&fx.root);
+
+        assert!(result.is_ok(), "{setting}: {:?}", result.err());
+    }
+}
+
+#[test]
+fn load_accepts_the_same_base_carried_twice() {
+    let fx = tree_in(
+        FILE_NAME,
+        &format!("data = \"one\"\n{}", include(&["y.toml", "z.toml"])),
+        &[
+            (
+                "z.toml",
+                &format!("data = \"one\"\n{}", include(&["y.toml"])),
+            ),
+            ("y.toml", &include(&["x.toml"])),
+            ("x.toml", &patch_using("data", "\"@blob.bin\"")),
+        ],
+    );
+    put(&fx, "one/blob.bin", &BLOB);
+
+    let set = PatchSet::load(&fx.root).unwrap_or_else(|d| panic!("{d:?}"));
+
+    assert_eq!(data_of(&set), [BLOB.to_vec()]);
+}
+
+#[test]
+fn load_reports_a_base_conflict_carried_in_by_a_rename() {
+    let (fx, z) = chain(
+        "data",
+        "{ q = \"y.toml::p\" }",
+        "",
+        &patch_using("data", "\"@f\""),
+    );
+
+    let Err(diagnostics) = PatchSet::load(&fx.root) else {
+        panic!("loaded");
+    };
+
+    let found = only(&diagnostics);
+    assert_eq!(
+        found.message,
+        base_conflict("x.toml", "data", "patches.toml", "z.toml")
+    );
+    let place = found.location.as_ref().expect("a location");
+    assert_eq!(place.path, path_of(&fx, "z.toml"));
+    assert_eq!(place.line, at_fragment(&z, "{ q =").0, "{found:?}");
+}
+
+#[test]
+fn load_reports_a_base_conflict_carried_in_by_a_qualified_child() {
+    let z = format!("data = \"two\"\n{}", composite("c", &["y.toml::p"]));
+    let fx = tree_in(
+        FILE_NAME,
+        &format!("data = \"one\"\n{}", include(&["y.toml", "z.toml"])),
+        &[
+            ("z.toml", &z),
+            ("y.toml", &format!("{}{}", include(&["x.toml"]), leaf("p"))),
+            (
+                "x.toml",
+                &patch_using("data", "\"@f\"").replace("[p]", "[x]"),
+            ),
+        ],
+    );
+
+    let Err(diagnostics) = PatchSet::load(&fx.root) else {
+        panic!("loaded");
+    };
+
+    let found = only(&diagnostics);
+    assert_eq!(
+        found.message,
+        base_conflict("x.toml", "data", "patches.toml", "z.toml")
+    );
+    assert_in(found, &fx, "z.toml", &z, "\"y.toml::p\"");
+}
