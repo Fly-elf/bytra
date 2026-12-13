@@ -1,6 +1,6 @@
 use std::{fmt, ops::Range, path::PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) settings: Settings,
     pub(crate) patches: Vec<PatchDef>,
@@ -55,6 +55,39 @@ pub(crate) struct VariantDef {
     pub(crate) locator: Locator,
     pub(crate) content: Content,
     pub(crate) expect: Option<Spanned<Value<Vec<u8>>>>,
+}
+
+impl VariantDef {
+    pub(crate) fn rules_file(&self) -> Option<&Spanned<PathBuf>> {
+        match &self.locator {
+            Locator::Signature {
+                signature: Signature::File { path, .. },
+                ..
+            } => Some(path),
+            Locator::Signature { .. } | Locator::Address(_) => None,
+        }
+    }
+
+    pub(crate) fn content_file(&self) -> Option<&Spanned<PathBuf>> {
+        match &self.content {
+            Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => Some(path),
+            Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
+        }
+    }
+
+    pub(crate) fn expect_file(&self) -> Option<&Spanned<PathBuf>> {
+        match &self.expect {
+            Some(Spanned {
+                value: Value::File(path),
+                ..
+            }) => Some(path),
+            Some(_) | None => None,
+        }
+    }
+
+    pub(crate) fn data_files(&self) -> impl Iterator<Item = &Spanned<PathBuf>> {
+        self.content_file().into_iter().chain(self.expect_file())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

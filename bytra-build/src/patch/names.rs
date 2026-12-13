@@ -3,9 +3,10 @@ use std::{
     path::Path,
 };
 
-use super::failures::{self, Failures};
+use super::failures::Failures;
 use super::tree::{At, Tree, relative_to};
 use crate::config::{Include, Reference};
+use crate::diagnostic::Diagnostic;
 use crate::error::{CompositeError, LinkError};
 
 pub(super) struct Resolution {
@@ -413,6 +414,6 @@ impl Resolver<'_> {
 
     fn link(&mut self, at: &At, message: String) {
         self.failures
-            .push(failures::at(self.tree.locate(at), message));
+            .push(Diagnostic::at(self.tree.locate(at), message));
     }
 }

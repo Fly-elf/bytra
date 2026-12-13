@@ -3,14 +3,14 @@ use std::{mem, path::PathBuf};
 use log::{debug, trace};
 
 use super::content::{self, AsmStub};
-use super::failures::{Failures, at};
+use super::failures::Failures;
 use super::files::Files;
 use super::names::{self, Leaf};
 use super::place::Places;
 use super::signature::{self, RuleSource, Yars};
 use super::tree::{self, Tree};
 use super::{Composite, Locator, Patch, Scope, Variant};
-use crate::config::{self, Arch, Content, PatchDef, Place, Signature, Spanned, Value, VariantDef};
+use crate::config::{self, Arch, Content, PatchDef, Place, Spanned, Value, VariantDef};
 use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) struct PatchSet {
@@ -140,26 +140,15 @@ fn read_variant(
     data_dir: &std::path::Path,
     def: &VariantDef,
 ) -> FileIndices {
-    let signature = match &def.locator {
-        config::Locator::Signature {
-            signature: Signature::File { path, .. },
-            ..
-        } => Some(files.read(&rules_dir.join(&path.value))),
-        config::Locator::Signature { .. } | config::Locator::Address(_) => None,
-    };
-    let content = match &def.content {
-        Content::Data(Value::File(path)) | Content::Asm(Value::File(path)) => {
-            Some(files.read(&data_dir.join(&path.value)))
-        }
-        Content::Data(Value::Inline(_)) | Content::Asm(Value::Inline(_)) => None,
-    };
-    let expect = match &def.expect {
-        Some(Spanned {
-            value: Value::File(path),
-            ..
-        }) => Some(files.read(&data_dir.join(&path.value))),
-        Some(_) | None => None,
-    };
+    let signature = def
+        .rules_file()
+        .map(|path| files.read(&rules_dir.join(&path.value)));
+    let content = def
+        .content_file()
+        .map(|path| files.read(&data_dir.join(&path.value)));
+    let expect = def
+        .expect_file()
+        .map(|path| files.read(&data_dir.join(&path.value)));
     (signature, content, expect)
 }
 
@@ -292,7 +281,7 @@ impl<'a> Build<'a> {
             let variant = &patch.variants[variant];
             let expect = variant.expect.as_ref().map_or(0, Vec::len);
             if expect < variant.data.len() {
-                self.warnings.push(at(
+                self.warnings.push(Diagnostic::at(
                     location,
                     format!(
                         "`expect` is {expect} bytes, shorter than the {} bytes written{}",

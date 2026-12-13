@@ -3,7 +3,7 @@ use std::{ops::Range, path::PathBuf};
 use log::{debug, trace};
 
 use super::Patch;
-use super::failures::{Failures, at};
+use super::failures::Failures;
 use super::files::Files;
 use super::place::Places;
 use super::tree::Tree;
@@ -38,12 +38,12 @@ pub(super) fn file_data(
     match places.files.bytes(index) {
         Ok([]) => {
             let message = format!("`{}` is empty", places.files.path(index).display());
-            failures.file(index, at(places.value(&path.span), message));
+            failures.file(index, Diagnostic::at(places.value(&path.span), message));
             Vec::new()
         }
         Ok(bytes) => bytes.to_vec(),
         Err(message) => {
-            failures.file(index, at(places.value(&path.span), message));
+            failures.file(index, Diagnostic::at(places.value(&path.span), message));
             Vec::new()
         }
     }
@@ -65,7 +65,7 @@ pub(super) fn asm_stub(
             match places.files.text(index) {
                 Ok(text) => (text.to_owned(), path.span, Some(index)),
                 Err(message) => {
-                    failures.file(index, at(places.value(&path.span), message));
+                    failures.file(index, Diagnostic::at(places.value(&path.span), message));
                     return None;
                 }
             }
@@ -160,5 +160,5 @@ fn place_error(
     };
     let patch = &patches[stub.patch];
     let arch = patch.variants[stub.variant].arch;
-    at(location, format!("{error}{}", patch.variant_note(arch)))
+    Diagnostic::at(location, format!("{error}{}", patch.variant_note(arch)))
 }

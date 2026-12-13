@@ -114,7 +114,7 @@ pub fn compile(path: impl AsRef<Path>) -> Result<(), Error> {
 
 fn build(path: &Path) -> Result<(Vec<PathBuf>, Vec<Diagnostic>), Vec<Diagnostic>> {
     let out_dir = env::var_os("OUT_DIR").map(PathBuf::from).ok_or_else(|| {
-        vec![message(
+        vec![Diagnostic::unplaced(
             "OUT_DIR is not set: call bytra_build::compile from a build script".to_owned(),
         )]
     })?;
@@ -123,10 +123,7 @@ fn build(path: &Path) -> Result<(Vec<PathBuf>, Vec<Diagnostic>), Vec<Diagnostic>
     let source = codegen::generate(&module, env!("CARGO_PKG_VERSION")).map_err(|errors| {
         errors
             .iter()
-            .map(|error| Diagnostic {
-                location: Some(name_location(&set, error.patch)),
-                message: error.to_string(),
-            })
+            .map(|error| Diagnostic::at(name_location(&set, error.patch), error.to_string()))
             .collect::<Vec<_>>()
     })?;
 
@@ -248,12 +245,5 @@ fn write(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {
 }
 
 fn io_diagnostic(path: &Path, error: &io::Error) -> Vec<Diagnostic> {
-    vec![message(format!("{}: {error}", path.display()))]
-}
-
-fn message(message: String) -> Diagnostic {
-    Diagnostic {
-        location: None,
-        message,
-    }
+    vec![Diagnostic::unplaced(format!("{}: {error}", path.display()))]
 }

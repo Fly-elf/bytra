@@ -1,11 +1,12 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::Scope;
-use super::failures::{Failures, at};
+use super::failures::Failures;
 use super::files::Files;
 use super::place::{Places, locate};
 use super::tree::Tree;
 use crate::config::Signature;
+use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Location;
 use crate::error::CutError;
 use crate::rules::{self, Body, CutRule, Rule, YarFile};
@@ -65,7 +66,7 @@ fn parse_yar<'a>(files: &'a Files, index: usize, failures: &mut Failures) -> Opt
         Err(errors) => {
             failures.extend(errors.iter().map(|error| {
                 let offset = error.span.as_ref().map_or(0, |span| span.start);
-                at(locate(files.path(index), text, offset), error.to_string())
+                Diagnostic::at(locate(files.path(index), text, offset), error.to_string())
             }));
             None
         }
@@ -77,12 +78,12 @@ fn cut_failure(
     value: &Range<usize>,
     places: Places<'_>,
     inside: impl Fn(usize) -> Location,
-) -> crate::diagnostic::Diagnostic {
+) -> Diagnostic {
     let location = match &error.span {
         Some(span) => inside(span.start),
         None => places.value(value),
     };
-    at(location, error.to_string())
+    Diagnostic::at(location, error.to_string())
 }
 
 pub(super) fn rule_source(
@@ -130,7 +131,7 @@ pub(super) fn rule_source(
         Signature::File { path, rule } => {
             let index = file.expect("signature files are read before the patches");
             if let Err(message) = places.files.text(index) {
-                failures.file(index, at(places.value(&path.span), message));
+                failures.file(index, Diagnostic::at(places.value(&path.span), message));
                 return None;
             }
             let yar = yars.get(&index)?.as_ref()?;
@@ -181,7 +182,7 @@ pub(super) fn compile_scope(
         Err(errors) => failures.extend(errors.iter().map(|error| {
             let source = &sources[error.rule];
             let location = source.location(tree.places(source.toml, files), error.offset);
-            at(location, error.to_string())
+            Diagnostic::at(location, error.to_string())
         })),
     }
 }
