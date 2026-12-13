@@ -2,12 +2,40 @@ use std::{ops::Range, path::PathBuf};
 
 use crate::config::{
     Arch, Config, Content, Locator, Matches, PatchDef, Place, Settings, Signature, Spanned, Value,
-    parse,
+    VariantDef, parse,
 };
 use crate::error::{ConfigError, ConfigErrorKind as Kind};
 
 const SIG: &str = r#"signature = "48 89""#;
 const DATA: &str = r#"data = "90""#;
+
+#[derive(Debug, Clone)]
+struct Flat {
+    name: Spanned<String>,
+    description: Option<String>,
+    arch: Option<Arch>,
+    locator: Locator,
+    content: Content,
+    expect: Option<Spanned<Value<Vec<u8>>>>,
+}
+
+fn flat(patch: &PatchDef) -> Flat {
+    assert_eq!(
+        patch.variants.len(),
+        1,
+        "variants of {:?}",
+        patch.name.value
+    );
+    let variant = patch.variants[0].clone();
+    Flat {
+        name: patch.name.clone(),
+        description: patch.description.clone(),
+        arch: variant.arch,
+        locator: variant.locator,
+        content: variant.content,
+        expect: variant.expect,
+    }
+}
 
 trait SignaturePatch {
     fn signature(&self) -> Signature;
@@ -17,7 +45,7 @@ trait SignaturePatch {
     fn skip_unmatched(&self) -> bool;
 }
 
-impl SignaturePatch for PatchDef {
+impl SignaturePatch for Flat {
     fn signature(&self) -> Signature {
         match &self.locator {
             Locator::Signature { signature, .. } => signature.clone(),
@@ -77,10 +105,10 @@ fn ok(src: &str) -> Config {
     }
 }
 
-fn one(src: &str) -> PatchDef {
+fn one(src: &str) -> Flat {
     let mut config = ok(src);
     assert_eq!(config.patches.len(), 1, "patches of {src:?}");
-    config.patches.remove(0)
+    flat(&config.patches.remove(0))
 }
 
 fn errs(src: &str) -> Vec<ConfigError> {
@@ -231,7 +259,7 @@ fn parse_returns_patches_in_file_order() {
         assert_eq!(text(src, &patch.name), patch.name.value);
     }
     assert_eq!(
-        config.patches[1].content,
+        flat(&config.patches[1]).content,
         Content::Data(Value::Inline(vec![0x04]))
     );
 }
@@ -911,11 +939,11 @@ fn parse_does_not_mix_entries_of_different_patches() {
 [b]\nsignature = \"03\"\ndata = \"04\"\nsegment = \"__TEXT,__text\"\n";
     let config = ok(src);
     assert_eq!(
-        config.patches[0].area(),
+        flat(&config.patches[0]).area(),
         vec![Place::Segment("__TEXT".into())]
     );
     assert_eq!(
-        config.patches[1].area(),
+        flat(&config.patches[1]).area(),
         vec![Place::Section("__TEXT".into(), "__text".into())]
     );
 }
@@ -1475,12 +1503,12 @@ data = \"06\"
     let config = ok(src);
 
     assert_eq!(
-        config.patches[0].content,
+        flat(&config.patches[0]).content,
         Content::Data(Value::Inline(vec![0x02]))
     );
-    assert!(matches!(config.patches[1].content, Content::Asm(_)));
+    assert!(matches!(flat(&config.patches[1]).content, Content::Asm(_)));
     assert_eq!(
-        config.patches[2].content,
+        flat(&config.patches[2]).content,
         Content::Data(Value::Inline(vec![0x06]))
     );
 }
@@ -2798,17 +2826,23 @@ data = { u64 = 7 }
     assert_eq!(config.patches.len(), 3);
     assert!(config.settings.rules.is_some() && config.settings.data.is_some());
     assert!(matches!(
-        config.patches[0].signature(),
+        flat(&config.patches[0]).signature(),
         Signature::File { .. }
     ));
-    assert_eq!(pattern(&config.patches[1].signature()).value, "/x\\/y/");
+    assert_eq!(
+        pattern(&flat(&config.patches[1]).signature()).value,
+        "/x\\/y/"
+    );
     assert!(matches!(
-        config.patches[1].content,
+        flat(&config.patches[1]).content,
         Content::Asm(Value::File(_))
     ));
-    assert!(matches!(config.patches[2].signature(), Signature::Rule(_)));
+    assert!(matches!(
+        flat(&config.patches[2]).signature(),
+        Signature::Rule(_)
+    ));
     assert_eq!(
-        config.patches[2].content,
+        flat(&config.patches[2]).content,
         Content::Data(Value::Inline(vec![7, 0, 0, 0, 0, 0, 0, 0]))
     );
 }
@@ -3117,10 +3151,13 @@ fn parse_keeps_signature_and_address_patches_of_one_file_apart() {
     let config = ok(src);
 
     assert!(matches!(
-        config.patches[0].locator,
+        flat(&config.patches[0]).locator,
         Locator::Signature { .. }
     ));
-    assert!(matches!(config.patches[1].locator, Locator::Address(_)));
+    assert!(matches!(
+        flat(&config.patches[1]).locator,
+        Locator::Address(_)
+    ));
 }
 
 #[test]
@@ -3453,10 +3490,10 @@ fn parse_does_not_mix_the_expect_of_different_patches() {
     let config = ok(src);
 
     assert_eq!(
-        config.patches[0].expect.as_ref().map(|e| &e.value),
+        flat(&config.patches[0]).expect.as_ref().map(|e| &e.value),
         Some(&Value::Inline(vec![3]))
     );
-    assert_eq!(config.patches[1].expect, None);
+    assert_eq!(flat(&config.patches[1]).expect, None);
 }
 
 #[test]
@@ -3642,4 +3679,927 @@ fn parse_still_names_data_in_data_errors_when_expect_is_present() {
     let error = single_error(&src);
 
     assert!(matches!(error.kind, Kind::BadHex { key: "data", .. }));
+}
+
+const ALL_ARCHS: [(Arch, &str); 5] = [
+    (Arch::Arm64, "arm64"),
+    (Arch::X86_64, "x86_64"),
+    (Arch::Arm64e, "arm64e"),
+    (Arch::Arm64eX1, "arm64e.x1"),
+    (Arch::X86_64h, "x86_64h"),
+];
+
+#[test]
+fn arch_displays_its_toml_spelling() {
+    for (arch, spelling) in ALL_ARCHS {
+        assert_eq!(arch.to_string(), spelling);
+    }
+}
+
+#[test]
+fn arch_display_parses_back_to_the_same_arch() {
+    for (arch, spelling) in ALL_ARCHS {
+        let src = doc(&[&format!("arch = \"{arch}\""), SIG, DATA]);
+
+        assert_eq!(one(&src).arch, Some(arch), "{spelling}");
+    }
+}
+
+#[test]
+fn config_error_displays_its_kind_alone_without_a_variant() {
+    let error = ConfigError {
+        span: 0..0,
+        kind: Kind::MissingLocator,
+        variant: None,
+    };
+
+    assert_eq!(error.to_string(), "missing `signature` or `address`");
+}
+
+#[test]
+fn config_error_names_its_variant_after_its_kind() {
+    for (arch, spelling) in ALL_ARCHS {
+        let error = ConfigError {
+            span: 0..0,
+            kind: Kind::MissingContent,
+            variant: Some(arch),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            format!("missing `data` or `asm` (variant `{spelling}`)")
+        );
+    }
+}
+
+fn variant_doc(top: &[&str], variants: &[(&str, &[&str])]) -> String {
+    let mut src = doc(top);
+    for (arch, lines) in variants {
+        let name = if arch.contains('.') {
+            format!("\"{arch}\"")
+        } else {
+            (*arch).to_owned()
+        };
+        src.push_str(&format!("\n[p.{name}]\n{}\n", lines.join("\n")));
+    }
+    src
+}
+
+fn def(src: &str) -> PatchDef {
+    let mut config = ok(src);
+    assert_eq!(config.patches.len(), 1, "patches of {src:?}");
+    config.patches.remove(0)
+}
+
+fn variant_archs(patch: &PatchDef) -> Vec<Option<Arch>> {
+    patch.variants.iter().map(|v| v.arch).collect()
+}
+
+fn data_in(variant: &VariantDef) -> Vec<u8> {
+    match &variant.content {
+        Content::Data(Value::Inline(data)) => data.clone(),
+        other => panic!("expected inline data, got {other:?}"),
+    }
+}
+
+fn pattern_in(variant: &VariantDef) -> String {
+    match &variant.locator {
+        Locator::Signature {
+            signature: Signature::Pattern(pattern),
+            ..
+        } => pattern.value.clone(),
+        other => panic!("expected a pattern locator, got {other:?}"),
+    }
+}
+
+fn options_in(variant: &VariantDef) -> (Vec<Place>, i64, Matches, bool) {
+    match &variant.locator {
+        Locator::Signature {
+            area,
+            offset,
+            matches,
+            skip_unmatched,
+            ..
+        } => (area.clone(), *offset, *matches, *skip_unmatched),
+        other => panic!("expected a signature locator, got {other:?}"),
+    }
+}
+
+fn address_in(variant: &VariantDef) -> u64 {
+    match &variant.locator {
+        Locator::Address(address) => address.value,
+        other => panic!("expected an address locator, got {other:?}"),
+    }
+}
+
+fn assert_on(src: &str, span: &Range<usize>, line: &str) {
+    let whole = range_of(src, line);
+    assert!(
+        span.start == whole.start && span.end <= whole.end && !span.is_empty(),
+        "span {span:?} ({:?}) does not start the line {line:?} at {whole:?}",
+        src.get(span.clone())
+    );
+}
+
+fn assert_variant_key(src: &str, span: &Range<usize>, arch: &str) {
+    let quoted = arch.contains('.');
+    let name = if quoted {
+        format!("\"{arch}\"")
+    } else {
+        arch.to_owned()
+    };
+    let header = range_of(src, &format!("[p.{name}]"));
+    let outer = header.start + 3..header.start + 3 + name.len();
+    let inner = outer.start + usize::from(quoted)..outer.end - usize::from(quoted);
+    assert!(
+        *span == outer || *span == inner,
+        "span {span:?} ({:?}) is not the key of variant {arch:?} at {outer:?}",
+        src.get(span.clone())
+    );
+}
+
+#[test]
+fn parse_reads_a_patch_without_variants_as_one_variant() {
+    let plain = def(&doc(&[SIG, DATA]));
+    let with_arch = def(&doc(&[ARCH, SIG, DATA]));
+
+    assert_eq!(variant_archs(&plain), [None]);
+    assert_eq!(variant_archs(&with_arch), [Some(Arch::Arm64)]);
+}
+
+#[test]
+fn parse_reads_each_variant_table_in_file_order() {
+    let src = variant_doc(
+        &["description = \"shared\""],
+        &[
+            ("x86_64", &[SIG, "data = \"01\""]),
+            ("arm64", &[SIG, "data = \"02\""]),
+        ],
+    );
+    let patch = def(&src);
+
+    assert_eq!(patch.name.value, "p");
+    assert_eq!(patch.description.as_deref(), Some("shared"));
+    assert_eq!(
+        variant_archs(&patch),
+        [Some(Arch::X86_64), Some(Arch::Arm64)]
+    );
+    assert_eq!(data_in(&patch.variants[0]), [0x01]);
+    assert_eq!(data_in(&patch.variants[1]), [0x02]);
+}
+
+#[test]
+fn parse_reads_every_arch_value_as_a_variant_key() {
+    let variants: Vec<_> = ALL_ARCHS
+        .iter()
+        .map(|(_, spelling)| (*spelling, [].as_slice()))
+        .collect();
+    let patch = def(&variant_doc(&[SIG, DATA], &variants));
+
+    assert_eq!(variant_archs(&patch), ALL_ARCHS.map(|(arch, _)| Some(arch)));
+}
+
+#[test]
+fn parse_reads_a_quoted_subtype_next_to_its_family_variant() {
+    let patch = def(&variant_doc(
+        &[SIG, DATA],
+        &[
+            ("arm64e", &["data = \"01\""]),
+            ("arm64e.x1", &["data = \"02\""]),
+        ],
+    ));
+
+    assert_eq!(
+        variant_archs(&patch),
+        [Some(Arch::Arm64e), Some(Arch::Arm64eX1)]
+    );
+    assert_eq!(data_in(&patch.variants[1]), [0x02]);
+}
+
+#[test]
+fn parse_gives_an_empty_variant_the_shared_keys() {
+    let src = variant_doc(
+        &[
+            "segment = \"__TEXT,__text\"",
+            SIG,
+            "offset = 4",
+            DATA,
+            "matches = 2",
+            "skip_unmatched = true",
+            "expect = \"aa\"",
+        ],
+        &[("arm64", &[]), ("x86_64", &[])],
+    );
+    let patch = def(&src);
+
+    assert_eq!(patch.variants.len(), 2);
+    for variant in &patch.variants {
+        assert_eq!(pattern_in(variant), "{48 89}");
+        assert_eq!(
+            options_in(variant),
+            (
+                vec![Place::Section("__TEXT".into(), "__text".into())],
+                4,
+                Matches::Exactly(2),
+                true
+            )
+        );
+        assert_eq!(data_in(variant), [0x90]);
+        assert_eq!(
+            variant.expect.as_ref().map(|e| &e.value),
+            Some(&Value::Inline(vec![0xaa]))
+        );
+    }
+}
+
+#[test]
+fn parse_lets_a_variant_override_the_shared_signature_and_data() {
+    let src = variant_doc(
+        &[SIG, DATA],
+        &[
+            ("arm64", &["signature = \"01 02\"", "data = \"03\""]),
+            ("x86_64", &[]),
+        ],
+    );
+    let patch = def(&src);
+
+    assert_eq!(pattern_in(&patch.variants[0]), "{01 02}");
+    assert_eq!(data_in(&patch.variants[0]), [0x03]);
+    assert_eq!(pattern_in(&patch.variants[1]), "{48 89}");
+    assert_eq!(data_in(&patch.variants[1]), [0x90]);
+}
+
+#[test]
+fn parse_lets_a_variant_override_each_locator_option() {
+    let src = variant_doc(
+        &[
+            "segment = \"__TEXT\"",
+            SIG,
+            "offset = 4",
+            DATA,
+            "matches = 2",
+            "skip_unmatched = false",
+        ],
+        &[
+            (
+                "arm64",
+                &[
+                    "segment = \"__DATA\"",
+                    "offset = -8",
+                    "matches = \"first\"",
+                    "skip_unmatched = true",
+                ],
+            ),
+            ("x86_64", &[]),
+        ],
+    );
+    let patch = def(&src);
+
+    assert_eq!(
+        options_in(&patch.variants[0]),
+        (
+            vec![Place::Segment("__DATA".into())],
+            -8,
+            Matches::First,
+            true
+        )
+    );
+    assert_eq!(
+        options_in(&patch.variants[1]),
+        (
+            vec![Place::Segment("__TEXT".into())],
+            4,
+            Matches::Exactly(2),
+            false
+        )
+    );
+}
+
+#[test]
+fn parse_keeps_the_shared_options_a_variant_does_not_name() {
+    let src = variant_doc(
+        &[
+            "segment = \"__TEXT\"",
+            SIG,
+            "offset = 4",
+            DATA,
+            "matches = 2",
+        ],
+        &[("arm64", &["matches = 1"])],
+    );
+    let patch = def(&src);
+
+    assert_eq!(
+        options_in(&patch.variants[0]),
+        (
+            vec![Place::Segment("__TEXT".into())],
+            4,
+            Matches::Exactly(1),
+            false
+        )
+    );
+}
+
+#[test]
+fn parse_lets_a_variant_override_the_shared_expect() {
+    let src = variant_doc(
+        &[ARCH_FREE_ADDRESS, DATA, "expect = \"aa\""],
+        &[("arm64", &["expect = \"bb\""]), ("x86_64", &[])],
+    );
+    let patch = def(&src);
+
+    let expect = |i: usize| patch.variants[i].expect.as_ref().map(|e| e.value.clone());
+    assert_eq!(expect(0), Some(Value::Inline(vec![0xbb])));
+    assert_eq!(expect(1), Some(Value::Inline(vec![0xaa])));
+}
+
+const ARCH_FREE_ADDRESS: &str = "address = 4096";
+
+#[test]
+fn parse_accepts_a_variant_that_only_adds_an_expect() {
+    let src = variant_doc(
+        &[ARCH_FREE_ADDRESS, DATA],
+        &[("arm64", &["expect = \"aa\""]), ("x86_64", &[])],
+    );
+    let patch = def(&src);
+
+    assert!(patch.variants[0].expect.is_some());
+    assert!(patch.variants[1].expect.is_none());
+}
+
+#[test]
+fn parse_accepts_variants_that_carry_every_key_themselves() {
+    let src = variant_doc(
+        &[],
+        &[
+            ("arm64", &[SIG, DATA]),
+            ("x86_64", &["signature = \"01\"", "asm = \"nop\""]),
+        ],
+    );
+    let patch = def(&src);
+
+    assert!(matches!(patch.variants[0].content, Content::Data(_)));
+    assert!(matches!(patch.variants[1].content, Content::Asm(_)));
+}
+
+#[test]
+fn parse_allows_every_variant_to_override_every_shared_key() {
+    let src = variant_doc(
+        &[SIG, DATA, "offset = 1"],
+        &[
+            (
+                "arm64",
+                &["signature = \"01\"", "data = \"02\"", "offset = 2"],
+            ),
+            (
+                "x86_64",
+                &["signature = \"03\"", "data = \"04\"", "offset = 3"],
+            ),
+        ],
+    );
+    let patch = def(&src);
+
+    assert_eq!(options_in(&patch.variants[0]).1, 2);
+    assert_eq!(options_in(&patch.variants[1]).1, 3);
+}
+
+#[test]
+fn parse_mixes_signature_and_address_variants_of_one_patch() {
+    let src = variant_doc(
+        &[DATA],
+        &[
+            ("arm64", &["address = 4096"]),
+            ("x86_64", &[SIG, "segment = \"__TEXT\""]),
+        ],
+    );
+    let patch = def(&src);
+
+    assert_eq!(address_in(&patch.variants[0]), 4096);
+    assert_eq!(pattern_in(&patch.variants[1]), "{48 89}");
+}
+
+#[test]
+fn parse_reads_variants_written_as_inline_tables() {
+    let src = "\
+[p]
+signature = \"48 89\"
+data = \"90\"
+arm64 = { data = \"01\" }
+\"arm64e.x1\" = { signature = \"02\" }
+x86_64 = {}
+";
+    let patch = def(src);
+
+    assert_eq!(
+        variant_archs(&patch),
+        [Some(Arch::Arm64), Some(Arch::Arm64eX1), Some(Arch::X86_64)]
+    );
+    assert_eq!(data_in(&patch.variants[0]), [0x01]);
+    assert_eq!(pattern_in(&patch.variants[1]), "{02}");
+    assert_eq!(data_in(&patch.variants[2]), [0x90]);
+}
+
+#[test]
+fn parse_reads_variants_of_a_patch_written_as_one_inline_table() {
+    let src =
+        "p = { signature = \"48 89\", data = \"90\", arm64 = { data = \"01\" }, x86_64 = {} }\n";
+    let patch = def(src);
+
+    assert_eq!(
+        variant_archs(&patch),
+        [Some(Arch::Arm64), Some(Arch::X86_64)]
+    );
+    assert_eq!(data_in(&patch.variants[0]), [0x01]);
+    assert_eq!(data_in(&patch.variants[1]), [0x90]);
+}
+
+#[test]
+fn parse_reads_a_variant_written_with_dotted_keys() {
+    let src = "[p]\nsignature = \"48 89\"\ndata = \"90\"\narm64.data = \"01\"\n";
+    let patch = def(src);
+
+    assert_eq!(variant_archs(&patch), [Some(Arch::Arm64)]);
+    assert_eq!(data_in(&patch.variants[0]), [0x01]);
+}
+
+#[test]
+fn parse_reads_a_patch_named_like_an_arch_as_a_patch() {
+    let src = "[arm64]\nsignature = \"48 89\"\ndata = \"90\"\n";
+    let patch = def(src);
+
+    assert_eq!(patch.name.value, "arm64");
+    assert_eq!(variant_archs(&patch), [None]);
+}
+
+#[test]
+fn parse_reads_variant_and_plain_patches_of_one_file_in_order() {
+    let src = "\
+[a]
+signature = \"01\"
+data = \"02\"
+
+[a.arm64]
+
+[a.x86_64]
+
+[b]
+arch = \"arm64\"
+signature = \"03\"
+data = \"04\"
+";
+    let config = ok(src);
+
+    assert_eq!(config.patches.len(), 2);
+    assert_eq!(
+        variant_archs(&config.patches[0]),
+        [Some(Arch::Arm64), Some(Arch::X86_64)]
+    );
+    assert_eq!(variant_archs(&config.patches[1]), [Some(Arch::Arm64)]);
+}
+
+#[test]
+fn parse_parses_a_shared_asm_once_where_it_is_written() {
+    let src = variant_doc(&[SIG, "asm = \"nop\""], &[("arm64", &[]), ("x86_64", &[])]);
+    let patch = def(&src);
+
+    let asm = |i: usize| match &patch.variants[i].content {
+        Content::Asm(Value::Inline(asm)) => asm.clone(),
+        other => panic!("expected inline asm, got {other:?}"),
+    };
+    assert_eq!(asm(0), asm(1));
+    assert_eq!(text(&src, &asm(0)), "nop");
+    assert_within(&src, &asm(0).span, "asm = \"nop\"");
+}
+
+#[test]
+fn parse_accepts_a_shared_address_without_a_top_arch() {
+    let src = variant_doc(
+        &[ARCH_FREE_ADDRESS, DATA],
+        &[("arm64", &[]), ("x86_64", &[])],
+    );
+    let patch = def(&src);
+
+    assert_eq!(address_in(&patch.variants[0]), 4096);
+    assert_eq!(address_in(&patch.variants[1]), 4096);
+}
+
+#[test]
+fn parse_reports_a_bad_shared_value_once_without_a_variant() {
+    let src = variant_doc(&[SIG, "data = \"zz\""], &[("arm64", &[]), ("x86_64", &[])]);
+    let error = single_error(&src);
+
+    assert!(matches!(error.kind, Kind::BadHex { key: "data", .. }));
+    assert_eq!(error.variant, None);
+    assert_within(&src, &error.span, "data = \"zz\"");
+}
+
+#[test]
+fn parse_reports_a_bad_value_inside_a_variant_at_that_value() {
+    let src = variant_doc(
+        &[SIG, DATA],
+        &[("arm64", &["matches = 0"]), ("x86_64", &[])],
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ZeroMatches);
+    assert_within(&src, &error.span, "matches = 0");
+}
+
+#[test]
+fn parse_reports_the_same_bad_value_of_two_variants_twice() {
+    let src = variant_doc(
+        &[SIG, DATA],
+        &[("arm64", &["matches = 0"]), ("x86_64", &["matches = 0"])],
+    );
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.kind == Kind::ZeroMatches));
+    assert_ne!(errors[0].span, errors[1].span);
+}
+
+#[test]
+fn parse_reports_an_unknown_key_inside_a_variant_at_the_key() {
+    let src = variant_doc(&[SIG, DATA], &[("arm64", &["colour = \"red\""])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::UnknownKey("colour".into()));
+    assert_key_span(&src, &error.span, "colour");
+}
+
+#[test]
+fn parse_reports_a_table_inside_a_variant_as_an_unknown_key() {
+    let src = format!("{}\n[p.x86_64.colour]\n", variant_doc(&[SIG, DATA], &[]));
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::UnknownKey("colour".into()));
+    assert_key_span(&src, &error.span, "colour");
+}
+
+#[test]
+fn parse_reports_a_table_that_is_no_arch_as_an_unknown_variant() {
+    for name in ["arm32", "colour", "ARM64", "arm64e_x1"] {
+        let src = format!("{}\n[p.{name}]\n", doc(&[SIG, DATA]));
+        let error = single_error(&src);
+
+        assert_eq!(error.kind, Kind::UnknownVariant(name.into()), "{name}");
+        assert_eq!(error.variant, None, "{name}");
+        assert_key_span(&src, &error.span, name);
+    }
+}
+
+#[test]
+fn parse_reports_an_inline_table_that_is_no_arch_as_an_unknown_variant() {
+    let src = "[p]\nsignature = \"48 89\"\ndata = \"90\"\narm32 = { data = \"01\" }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::UnknownVariant("arm32".into()));
+    assert_key_span(src, &error.span, "arm32");
+}
+
+#[test]
+fn parse_reports_an_unknown_variant_next_to_good_ones() {
+    let src = format!(
+        "{}\n[p.arm32]\ndata = \"01\"\n",
+        variant_doc(&[SIG, DATA], &[("arm64", &[])])
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::UnknownVariant("arm32".into()));
+}
+
+#[test]
+fn parse_reports_an_arch_named_key_that_is_no_table() {
+    for (_, spelling) in ALL_ARCHS {
+        for literal in ["5", "\"text\"", "[\"a\"]", "true"] {
+            let line = format!("\"{spelling}\" = {literal}");
+            let src = doc(&[SIG, DATA, &line]);
+            let error = single_error(&src);
+
+            assert!(
+                matches!(
+                    error.kind,
+                    Kind::WrongType { key, expected: "a table" } if key == spelling
+                ),
+                "{line}: {:?}",
+                error.kind
+            );
+            assert_eq!(error.variant, None, "{line}");
+            assert_within(&src, &error.span, &line);
+        }
+    }
+}
+
+#[test]
+fn parse_reports_an_unquoted_subtype_at_the_nested_table() {
+    let src = format!("{}\n[p.arm64e.x1]\n", doc(&[SIG, DATA]));
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::SubtypeNeedsQuotes);
+    assert_eq!(error.variant, None);
+    assert_key_span(&src, &error.span, "x1");
+}
+
+#[test]
+fn parse_reports_an_unquoted_subtype_next_to_its_family_variant() {
+    let src = format!(
+        "{}\n[p.arm64e.x1]\ndata = \"02\"\n",
+        variant_doc(&[SIG, DATA], &[("arm64e", &["data = \"01\""])])
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::SubtypeNeedsQuotes);
+    assert_key_span(&src, &error.span, "x1");
+}
+
+#[test]
+fn parse_reports_an_unquoted_subtype_written_as_inline_tables() {
+    let src = "[p]\nsignature = \"48 89\"\ndata = \"90\"\narm64e = { x1 = { data = \"01\" } }\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::SubtypeNeedsQuotes);
+    assert_key_span(src, &error.span, "x1");
+}
+
+#[test]
+fn parse_reports_a_top_arch_in_a_patch_with_variants_at_the_arch_key() {
+    let src = variant_doc(&[ARCH, SIG, DATA], &[("arm64", &[]), ("x86_64", &[])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ArchWithVariants);
+    assert_eq!(error.variant, None);
+    assert_on(&src, &error.span, ARCH);
+    assert_key_span(&src, &error.span, "arch");
+}
+
+#[test]
+fn parse_reports_a_top_arch_next_to_an_inline_variant() {
+    let src = "[p]\narch = \"arm64\"\nsignature = \"48 89\"\ndata = \"90\"\narm64 = {}\n";
+    let error = single_error(src);
+
+    assert_eq!(error.kind, Kind::ArchWithVariants);
+    assert_key_span(src, &error.span, "arch");
+}
+
+#[test]
+fn parse_reports_an_arch_inside_a_variant_at_the_arch_key() {
+    for line in [ARCH, "arch = \"x86_64\""] {
+        let src = variant_doc(&[SIG, DATA], &[("arm64", &[line])]);
+        let error = single_error(&src);
+
+        assert_eq!(error.kind, Kind::ArchInVariant, "{line}");
+        assert_on(&src, &error.span, line);
+        assert_key_span(&src, &error.span, "arch");
+    }
+}
+
+#[test]
+fn parse_reports_a_top_arch_and_a_variant_arch_separately() {
+    let src = variant_doc(&[ARCH, SIG, DATA], &[("x86_64", &["arch = \"x86_64\""])]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.kind == Kind::ArchWithVariants));
+    assert!(errors.iter().any(|e| e.kind == Kind::ArchInVariant));
+}
+
+#[test]
+fn parse_reports_a_description_inside_a_variant_at_the_key() {
+    let line = "description = \"mine\"";
+    let src = variant_doc(&[SIG, DATA], &[("arm64", &[line]), ("x86_64", &[])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::DescriptionInVariant);
+    assert_on(&src, &error.span, line);
+    assert_key_span(&src, &error.span, "description");
+}
+
+#[test]
+fn parse_reports_a_missing_locator_of_one_variant_at_its_key() {
+    let src = variant_doc(&[DATA], &[("arm64", &[SIG]), ("x86_64", &[])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingLocator);
+    assert_eq!(error.variant, Some(Arch::X86_64));
+    assert_variant_key(&src, &error.span, "x86_64");
+}
+
+#[test]
+fn parse_reports_a_missing_content_of_one_variant_at_its_key() {
+    let src = variant_doc(&[SIG], &[("arm64", &[DATA]), ("arm64e.x1", &[])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::MissingContent);
+    assert_eq!(error.variant, Some(Arch::Arm64eX1));
+    assert_variant_key(&src, &error.span, "arm64e.x1");
+}
+
+#[test]
+fn parse_reports_both_missing_keys_of_a_bare_variant() {
+    let src = variant_doc(&[], &[("arm64", &[SIG, DATA]), ("x86_64", &[])]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for kind in [Kind::MissingLocator, Kind::MissingContent] {
+        let error = errors
+            .iter()
+            .find(|e| e.kind == kind)
+            .unwrap_or_else(|| panic!("no {kind:?} in {errors:?}"));
+        assert_eq!(error.variant, Some(Arch::X86_64));
+        assert_variant_key(&src, &error.span, "x86_64");
+    }
+}
+
+#[test]
+fn parse_reports_a_missing_key_once_per_variant_that_lacks_it() {
+    let src = variant_doc(&[DATA], &[("arm64", &[]), ("x86_64", &[])]);
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|e| e.kind == Kind::MissingLocator));
+    let mut variants: Vec<_> = errors.iter().map(|e| e.variant).collect();
+    variants.sort_by_key(|v| v.map(|a| a.to_string()));
+    assert_eq!(variants, [Some(Arch::Arm64), Some(Arch::X86_64)]);
+    for error in &errors {
+        assert_variant_key(&src, &error.span, &error.variant.unwrap().to_string());
+    }
+}
+
+#[test]
+fn parse_reports_a_shared_signature_and_a_variant_address_as_a_locator_conflict() {
+    let line = "address = 4096";
+    let src = variant_doc(&[SIG, DATA], &[("arm64", &[line]), ("x86_64", &[])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::LocatorConflict);
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, line);
+}
+
+#[test]
+fn parse_reports_a_shared_address_and_a_variant_signature_as_a_locator_conflict() {
+    let src = variant_doc(
+        &[ARCH_FREE_ADDRESS, DATA],
+        &[("arm64", &[SIG]), ("x86_64", &[])],
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::LocatorConflict);
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, SIG);
+}
+
+#[test]
+fn parse_reports_both_locators_of_one_variant_at_the_second_key() {
+    let src = variant_doc(&[DATA], &[("x86_64", &[SIG, "address = 4096"])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::LocatorConflict);
+    assert_eq!(error.variant, Some(Arch::X86_64));
+    assert_on(&src, &error.span, "address = 4096");
+}
+
+#[test]
+fn parse_reports_a_shared_data_and_a_variant_asm_as_a_content_conflict() {
+    let line = "asm = \"nop\"";
+    let src = variant_doc(&[SIG, DATA], &[("arm64", &[line]), ("x86_64", &[])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, line);
+}
+
+#[test]
+fn parse_reports_a_shared_asm_and_a_variant_data_as_a_content_conflict() {
+    let src = variant_doc(
+        &[SIG, "asm = \"nop\""],
+        &[("arm64", &[DATA]), ("x86_64", &[])],
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, DATA);
+}
+
+#[test]
+fn parse_reports_data_and_asm_of_one_variant_at_the_second_key() {
+    let src = variant_doc(&[SIG], &[("arm64", &[DATA, "asm = \"nop\""])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::ContentConflict);
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, "asm = \"nop\"");
+}
+
+#[test]
+fn parse_reports_a_shared_option_that_a_variant_address_excludes_at_the_shared_key() {
+    let cases = [
+        ("offset", "offset = 4"),
+        ("segment", "segment = \"__TEXT\""),
+        ("matches", "matches = \"first\""),
+        ("skip_unmatched", "skip_unmatched = true"),
+    ];
+    for (key, line) in cases {
+        let src = variant_doc(
+            &[DATA, line],
+            &[("arm64", &["address = 4096"]), ("x86_64", &[SIG])],
+        );
+        let error = single_error(&src);
+
+        assert_eq!(error.kind, Kind::AddressExcludes(key), "{line}");
+        assert_eq!(error.variant, Some(Arch::Arm64), "{line}");
+        assert_on(&src, &error.span, line);
+    }
+}
+
+#[test]
+fn parse_reports_a_shared_option_once_per_address_variant() {
+    let line = "segment = \"__TEXT\"";
+    let src = variant_doc(
+        &[DATA, line],
+        &[
+            ("arm64", &["address = 4096"]),
+            ("x86_64", &["address = 8192"]),
+        ],
+    );
+    let errors = errs(&src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for error in &errors {
+        assert_eq!(error.kind, Kind::AddressExcludes("segment"));
+        assert_on(&src, &error.span, line);
+    }
+    let mut variants: Vec<_> = errors.iter().map(|e| e.variant).collect();
+    variants.sort_by_key(|v| v.map(|a| a.to_string()));
+    assert_eq!(variants, [Some(Arch::Arm64), Some(Arch::X86_64)]);
+}
+
+#[test]
+fn parse_reports_an_option_of_an_address_variant_at_its_own_key() {
+    let src = variant_doc(&[DATA], &[("arm64", &["address = 4096", "offset = 4"])]);
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::AddressExcludes("offset"));
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, "offset = 4");
+}
+
+#[test]
+fn parse_reports_an_option_of_a_variant_under_a_shared_address_at_its_own_key() {
+    let line = "segment = \"__TEXT\"";
+    let src = variant_doc(
+        &[ARCH_FREE_ADDRESS, DATA],
+        &[("arm64", &[line]), ("x86_64", &[])],
+    );
+    let error = single_error(&src);
+
+    assert_eq!(error.kind, Kind::AddressExcludes("segment"));
+    assert_eq!(error.variant, Some(Arch::Arm64));
+    assert_on(&src, &error.span, line);
+}
+
+#[test]
+fn parse_keeps_the_shared_options_for_the_signature_variants_of_a_mixed_patch() {
+    let src = variant_doc(
+        &[DATA, "segment = \"__TEXT\""],
+        &[("arm64", &[SIG]), ("x86_64", &[SIG])],
+    );
+    let patch = def(&src);
+
+    assert_eq!(
+        options_in(&patch.variants[0]).0,
+        [Place::Segment("__TEXT".into())]
+    );
+}
+
+#[test]
+fn parse_reports_the_errors_of_several_patches_with_variants() {
+    let src = "\
+[a]
+data = \"01\"
+
+[a.arm64]
+
+[b]
+signature = \"02\"
+data = \"03\"
+
+[b.arm32]
+
+[c]
+signature = \"04\"
+data = \"05\"
+";
+    let errors = errs(src);
+
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let lines: Vec<_> = errors
+        .iter()
+        .map(|e| src[..e.span.start].matches('\n').count() + 1)
+        .collect();
+    assert_eq!(lines, [4, 9]);
+    assert_eq!(errors[0].kind, Kind::MissingLocator);
+    assert_eq!(errors[1].kind, Kind::UnknownVariant("arm32".into()));
 }
