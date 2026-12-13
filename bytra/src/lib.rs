@@ -10,6 +10,8 @@
 //! Every patch is resolved before anything is written: when one fails, the target is left
 //! untouched and the [`Error`] lists every failure, not just the first.
 //!
+//! The patcher runs on macOS hosts; Windows is not supported.
+//!
 //! # Examples
 //!
 //! `patches.toml`, next to `Cargo.toml`:

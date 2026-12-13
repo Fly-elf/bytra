@@ -103,8 +103,16 @@ impl Patcher {
     /// [`NotApplicable`](crate::PatchErrorKind::NotApplicable) under its own name. A child passed
     /// directly keeps failing when its arch is absent, even if a composite also names it.
     ///
-    /// Applying patches to a file they already patched is safe for a patch that sets `expect`: it
-    /// reports [`Status::AlreadyApplied`](crate::Status::AlreadyApplied) and writes nothing.
+    /// A patch that sets `expect` can be applied again to a file it already patched: it reports
+    /// [`Status::AlreadyApplied`](crate::Status::AlreadyApplied) and writes nothing, provided its
+    /// locator still finds the place after the write. That holds for an `address`, and for a
+    /// signature that does not cover the written bytes (a `??` over them, or an `offset` past the
+    /// match). Otherwise the signature no longer matches and the second run fails with
+    /// [`MatchCount`](crate::PatchErrorKind::MatchCount), or reports
+    /// [`Status::Skipped`](crate::Status::Skipped) under
+    /// [`skip_unmatched`](Patcher::skip_unmatched).
+    ///
+    /// The target is memory-mapped: no other process may modify it during the call.
     ///
     /// Logs one `info` line per call, even when it then fails; see the [crate docs](crate#logging).
     ///

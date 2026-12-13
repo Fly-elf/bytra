@@ -54,6 +54,8 @@ The full patch file format, every key and every build error are in the
 [documentation](https://docs.rs/bytra-build). More in
 [`examples/`](https://github.com/Fly-elf/bytra/tree/v0.1.0/examples).
 
+Release notes: [`CHANGELOG.md`](https://github.com/Fly-elf/bytra/blob/v0.1.0/CHANGELOG.md).
+
 ## Installation
 
 ```sh
@@ -62,6 +64,8 @@ cargo add --build bytra-build
 ```
 
 Keep both crates on the same version: the generated code does not compile otherwise. Minimum Rust version: 1.100.
+
+The build script and the patcher run on macOS hosts; Windows is not supported.
 
 Patches written as assembly need `llc` from rustup's `llvm-tools` component:
 
