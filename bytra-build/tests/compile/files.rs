@@ -203,7 +203,7 @@ signature = \"@both.yar::one\"
 data = \"01\"
 
 [b]
-signature = \"02\"
+signature = \"02 0a\"
 data = \"@blob.bin\"
 
 [c]
@@ -212,15 +212,15 @@ data = \"03\"
 
 [d]
 arch = \"arm64\"
-signature = \"05\"
+signature = \"05 0a\"
 asm = \"@ret.s\"
 
 [e]
-signature = \"06\"
+signature = \"06 0a\"
 data = \"@other.bin\"
 
 [f]
-signature = \"07\"
+signature = \"07 0a\"
 data = \"@blob.bin\"
 ";
     let krate = Crate::with_config(config);
