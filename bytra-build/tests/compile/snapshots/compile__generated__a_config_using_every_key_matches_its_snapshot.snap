@@ -1,0 +1,204 @@
+---
+source: bytra-build/tests/compile/generated.rs
+expression: krate.generated()
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    #[allow(dead_code)]
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Family(::bytra::__private::Family::Arm64),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Section("__TEXT", "__text")],
+        ),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_1.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_2: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Family(::bytra::__private::Family::X86_64),
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Segment("__TEXT"),
+                ::bytra::__private::Place::Section("__DATA", "__const"),
+            ],
+        ),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_2.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_3: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
+        area: ::bytra::__private::Area::Places(
+            &[
+                ::bytra::__private::Place::Section("__TEXT", "__const"),
+                ::bytra::__private::Place::Section("__DATA", "__const"),
+            ],
+        ),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_3.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_4: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64eX1),
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_4.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_5: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Exact(::bytra::Arch::X86_64h),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Segment("__TEXT")],
+        ),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_5.yarac")),
+    };
+}
+/// Any slice, the whole slice.
+#[allow(dead_code)]
+pub const WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
+    "whole_any",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"\x01\x02",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+/** Two lines
+of description.*/
+#[allow(dead_code)]
+pub const ARM64_TEXT: &::bytra::Patch = &::bytra::__private::leaf(
+    "arm64_text",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::Arm64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_1,
+                    rule: "p0",
+                    offset: -4,
+                    matches: ::bytra::Matches::Exactly(1),
+                    skip_unmatched: false,
+                },
+                data: b"`\x0C\x80R",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+#[allow(dead_code)]
+pub const X86_SEGMENTS: &::bytra::Patch = &::bytra::__private::leaf(
+    "x86-segments",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::X86_64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_2,
+                    rule: "p0",
+                    offset: 16,
+                    matches: ::bytra::Matches::First,
+                    skip_unmatched: true,
+                },
+                data: b"c",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+#[allow(dead_code)]
+pub const ARM64E_REGEX: &::bytra::Patch = &::bytra::__private::leaf(
+    "arm64e_regex",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_3,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"99",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+#[allow(dead_code)]
+pub const X1: &::bytra::Patch = &::bytra::__private::leaf(
+    "x1",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64eX1),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_4,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"3",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+#[allow(dead_code)]
+pub const HASWELL: &::bytra::Patch = &::bytra::__private::leaf(
+    "haswell",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::X86_64h),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_5,
+                    rule: "p0",
+                    offset: 2,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"f",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
+#[allow(dead_code)]
+pub const SHARES_WHOLE_ANY: &::bytra::Patch = &::bytra::__private::leaf(
+    "shares_whole_any",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p1",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"\0",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);

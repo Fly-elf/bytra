@@ -1,6 +1,29 @@
 [package]
 name = "bytra-build"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Compiles a TOML patch file into Rust constants from a build script, for the bytra Mach-O patching toolkit"
+keywords = ["mach-o", "patch", "build-script", "codegen", "yara"]
+categories = ["development-tools::build-utils"]
 
 [dependencies]
+object = { workspace = true, features = ["read_core", "elf"] }
+prettyplease = "0.3.0"
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing"] }
+tempfile.workspace = true
+thiserror.workspace = true
+log.workspace = true
+toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }
+yara-x.workspace = true
+yara-x-parser.workspace = true
+
+[dev-dependencies]
+insta = "1.49.0"
+
+[lints]
+workspace = true

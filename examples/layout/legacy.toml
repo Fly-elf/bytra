@@ -1,0 +1,15 @@
+# Included by patches.toml, which also imports this file's patch under another name. Its name `timeout` is
+# the same as net.toml's: both files can be written without knowing about the other, and the file that
+# includes them settles the clash.
+
+[timeout]
+description = "Raise the legacy timeout from 20 to 40 seconds."
+
+[timeout.arm64]
+signature = "80 02 80 52 C0 03 5F D6"    # mov w0, #20 ; ret
+data = "00 05 80 52"                      # mov w0, #40
+
+[timeout.x86_64]
+signature = "B8 14 00 00 00 C3"          # mov eax, 20 ; ret
+offset = 1
+data = "28"                               # mov eax, 40

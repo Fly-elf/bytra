@@ -1,7 +1,22 @@
 [package]
 name = "bytra"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Applies static patches to Mach-O binaries: the runtime of the bytra patching toolkit"
+keywords = ["mach-o", "patch", "binary", "macos", "yara"]
+categories = ["development-tools"]
 
 [dependencies]
-thiserror = "2.0.21"
+yara-x.workspace = true
+thiserror.workspace = true
+log.workspace = true
+tempfile.workspace = true
+object = { workspace = true, features = ["read_core", "macho"] }
+memmap2 = "0.9.12"
+reflink-copy = "0.1.34"
+
+[lints]
+workspace = true

@@ -1,0 +1,143 @@
+# Patches for the demo app (demo/app.c). Each one shows a key more than the one before.
+
+# Where `signature` rule files and `data` / `asm` files are read from, relative to this file.
+rules = "rules"
+data = "data"
+
+# Raise the retry limit from 3 to 10, searched in the code section. `segment` takes a segment ("__TEXT") or
+# one of its sections ("__TEXT,__text"). The recipe differs per architecture, so the patch has variants: the
+# keys here are shared, and each `[name.<arch>]` sub-table adds or overrides keys for that arch. The patch
+# applies only to the arches it lists, and one constant covers fat and thin binaries alike.
+[more-retries]
+description = "Raise the retry limit from 3 to 10."
+segment = "__TEXT,__text"
+
+[more-retries.arm64]
+signature = "60 00 80 52 C0 03 5F D6"   # mov w0, #3 ; ret
+data = "40 01 80 52"                     # mov w0, #10
+matches = 1                              # exactly one match per slice, or apply fails
+
+# On x86_64 `offset` skips the opcode and rewrites only the immediate.
+[more-retries.x86_64]
+signature = "B8 03 00 00 00 C3"          # mov eax, 3 ; ret
+offset = 1
+data = "0A"                              # mov eax, 10
+
+# Without `segment` the whole slice is searched. Braces around a hex signature are optional.
+[no-update-check]
+description = "Turn the update check off."
+
+[no-update-check.arm64]
+signature = "20 00 80 52 C0 03 5F D6"    # mov w0, #1 ; ret
+data = "00 00 80 52"                     # mov w0, #0
+
+[no-update-check.x86_64]
+signature = "{ B8 01 00 00 00 C3 }"      # mov eax, 1 ; ret
+offset = 1
+data = "00"                              # mov eax, 0
+
+# A patch with a single recipe for one architecture can say so with `arch` instead of a variant: a target
+# without that arch fails with `NotApplicable`.
+[update-check-arm64-only]
+description = "Turn the update check off on arm64 builds."
+arch = "arm64"
+signature = "20 00 80 52 C0 03 5F D6"    # mov w0, #1 ; ret
+data = "00 00 80 52"                     # mov w0, #0
+
+# A text signature, applied to every slice, searched in the __TEXT segment.
+[greeting]
+description = "Replace the greeting."
+segment = "__TEXT"
+signature = '"Hello from the demo app"'
+data = "48 65 6C 6C 6F 20 66 72 6F 6D 20 62 79 74 72 61 21 00"   # "Hello from bytra!\0"
+
+# A regex signature with no match in this build: the slice is skipped instead of failing.
+[legacy-banner]
+description = "Hide the legacy banner of older builds."
+signature = "/Legacy mode v[0-9]+/"
+data = "00"
+skip_unmatched = true
+
+# `asm` writes the bytes as assembly instead of hex: it is assembled at build time with rustup's `llc`
+# (`rustup component add llvm-tools`). Literal multi-line strings keep the code readable.
+[trial-days]
+description = "Extend the trial from 7 to 30 days."
+
+[trial-days.arm64]
+signature = "E0 00 80 52 C0 03 5F D6"    # mov w0, #7 ; ret
+asm = '''
+mov w0, #30
+ret
+'''
+
+# x86_64 stubs start in Intel syntax; `.att_syntax` switches this one to AT&T.
+[trial-days.x86_64]
+signature = "B8 07 00 00 00 C3"          # mov eax, 7 ; ret
+asm = '''
+.att_syntax
+movl $30, %eax
+ret
+'''
+
+# `{ text }` is UTF-8 bytes with no hex and no quoting, as a signature and as data. The new text is as long
+# as the old one: the string's NUL terminator stays. `segment` may list segments and sections together.
+[update-server]
+description = "Point the update check at the internal mirror."
+segment = ["__TEXT,__const", "__DATA"]
+signature = { text = "updates.demo.example" }
+data = { text = "mirror.demo.internal" }
+
+# `"@file.yar::rule"` finds what one rule of a file in `rules` finds, and keeps its condition. `"@file"`
+# as `data` writes the file in `data` byte for byte: banner.txt has no trailing newline.
+[release-banner]
+description = "Rename the release banner."
+segment = "__TEXT,__const"
+signature = "@banner.yar::release_banner"
+data = "@banner.txt"
+
+# `{ u32 }` is a number as its four little-endian bytes, as a signature and as data.
+[protocol-magic]
+description = "Bump the protocol magic."
+segment = "__TEXT,__const"
+signature = { u32 = 0xac3e0002 }
+matches = 1
+data = { u32 = 0xac3e0003 }
+
+# A rule may have several patterns. The patch writes at the matches of each one that is not `private`: the
+# rule's `$context` pattern only gates it. Both hosts have the same layout, so one `data` serves both; it is
+# as long as each, and `matches = 2` counts the two writes in each slice.
+[cdn-hosts]
+description = "Point both CDN hosts at the local edge."
+segment = "__TEXT,__const"
+signature = "@banner.yar::cdn_hosts"
+matches = 2
+data = { text = "edge.cdn.demo.local" }
+
+# `address` names a virtual address instead of searching for bytes; the same address maps to different file
+# bytes in each slice, so the arch comes from the variants here. It excludes `signature`, `segment`,
+# `offset`, `matches` and `skip_unmatched`. `expect` is the bytes the patch assumes are there: they must match
+# before it writes. If the bytes already equal `data` the patch is reported as `AlreadyApplied`, so applying
+# twice is harmless. demo/app.c's `max_clients` sits at this address because build.rs links its segment there.
+# Empty variants take the shared keys as they are.
+[client_limit]
+description = "Raise the client limit from 63 to 64."
+address = 0x100100000
+expect = { u32 = 63 }
+data = { u32 = 64 }
+
+[client_limit.arm64]
+
+[client_limit.x86_64]
+
+# A table with `patches` is a composite: one constant for several patches of this file, applied together.
+# It holds only `description` and `patches`. The children stay usable alone, and a composite may list
+# composites.
+[everyday]
+description = "The patches most builds want."
+patches = ["more-retries", "no-update-check", "greeting", "legacy-banner"]
+
+# `update-check-arm64-only` has no recipe for x86_64: inside a composite a child for an arch the target
+# lacks is skipped, while passed alone it fails with `NotApplicable`.
+[everyday-arm64]
+description = "Everyday patches, plus the arm64-only update check."
+patches = ["everyday", "update-check-arm64-only"]

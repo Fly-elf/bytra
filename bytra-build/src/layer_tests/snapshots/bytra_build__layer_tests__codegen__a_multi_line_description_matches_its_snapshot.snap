@@ -1,0 +1,35 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+assertion_line: 349
+expression: "source(&one(patch, vec![any_scope()]))"
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    #[allow(dead_code)]
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Any,
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+}
+#[doc = " First line.\nSecond line with \"quotes\" and */ a stray terminator."]
+#[allow(dead_code)]
+pub const MULTILINE: &::bytra::Patch = &::bytra::__private::leaf(
+    "multiline",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Any,
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 0,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: false,
+                },
+                data: b"\x90",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);

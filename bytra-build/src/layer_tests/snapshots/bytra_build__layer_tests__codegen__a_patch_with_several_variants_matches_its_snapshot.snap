@@ -1,0 +1,56 @@
+---
+source: bytra-build/src/layer_tests/codegen.rs
+expression: src
+---
+const _: () = ::bytra::__private::check_version("0.1.0");
+mod __scopes {
+    #[allow(dead_code)]
+    pub(super) static SCOPE_0: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
+        area: ::bytra::__private::Area::Places(
+            &[::bytra::__private::Place::Segment("__TEXT")],
+        ),
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_0.yarac")),
+    };
+    #[allow(dead_code)]
+    pub(super) static SCOPE_1: ::bytra::__private::Scope = ::bytra::__private::Scope {
+        select: ::bytra::__private::Select::Family(::bytra::__private::Family::X86_64),
+        area: ::bytra::__private::Area::Whole,
+        rules: include_bytes!(concat!(env!("OUT_DIR"), "/bytra/", "scope_1.yarac")),
+    };
+}
+/// Nop on both.
+#[allow(dead_code)]
+pub const BOTH: &::bytra::Patch = &::bytra::__private::leaf(
+    "both",
+    const {
+        &[
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Exact(::bytra::Arch::Arm64e),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_0,
+                    rule: "p0",
+                    offset: 4,
+                    matches: ::bytra::Matches::First,
+                    skip_unmatched: false,
+                },
+                data: b"\x1F \x03\xD5",
+                expect: ::core::option::Option::None,
+            },
+            ::bytra::__private::Variant {
+                select: ::bytra::__private::Select::Family(
+                    ::bytra::__private::Family::X86_64,
+                ),
+                locator: ::bytra::__private::Locator::Signature {
+                    scope: &__scopes::SCOPE_1,
+                    rule: "p0",
+                    offset: -2,
+                    matches: ::bytra::Matches::All,
+                    skip_unmatched: true,
+                },
+                data: b"\x90\x90",
+                expect: ::core::option::Option::None,
+            },
+        ]
+    },
+);
