@@ -63,8 +63,9 @@ pub enum Error {
     },
     /// One or more patches could not be applied.
     ///
-    /// Every failure is collected, in patch order, so one run reports them all. `Display` prints
-    /// one [`PatchError`] per line.
+    /// Every failure is collected, so one run reports them all: per-patch failures in patch order,
+    /// then overlapping writes, then composites with no applicable child. `Display` prints one
+    /// [`PatchError`] per line.
     #[error("{}", PatchError::list(.0))]
     Patches(Vec<PatchError>),
 }
