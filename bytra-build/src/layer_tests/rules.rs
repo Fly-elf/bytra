@@ -35,6 +35,16 @@ fn failed(rules: &[Rule<'_>]) -> Vec<RuleError> {
     }
 }
 
+fn warned(rules: &[Rule<'_>]) -> Vec<RuleError> {
+    match compile(rules) {
+        Ok(compiled) => compiled.warnings,
+        Err(errors) => panic!("expected a blob, got {errors:?}"),
+    }
+}
+
+const SLOW: &str = "{00 [1-10] 01}";
+const SLOW_MESSAGE: &str = "slow pattern: this pattern may slow down the scan";
+
 fn hits(blob: &[u8], data: &[u8]) -> BTreeMap<String, Vec<Range<usize>>> {
     let rules = yara_x::Rules::deserialize(blob).expect("the blob loads in yara-x");
     let mut scanner = yara_x::Scanner::new(&rules);
@@ -1113,5 +1123,122 @@ fn compile_rejects_a_condition_naming_another_rule_of_the_same_call() {
             message: "unknown identifier `p0`: this identifier has not been declared".into(),
             offset: Some(text.find("p0").unwrap()),
         }]
+    );
+}
+
+#[test]
+fn compile_forwards_a_warning_of_a_pattern_rule_without_an_offset() {
+    let warnings = warned(&[rule("p0", SLOW)]);
+
+    assert_eq!(
+        warnings,
+        [RuleError {
+            rule: 0,
+            message: SLOW_MESSAGE.into(),
+            offset: None,
+        }]
+    );
+}
+
+#[test]
+fn compile_forwards_a_warning_of_a_source_rule_at_its_first_label() {
+    let text = format!("rule r0 {{ strings: $a = {SLOW} condition: $a }}");
+
+    let warnings = warned(&[source_rule("r0", &text)]);
+
+    assert_eq!(
+        warnings,
+        [RuleError {
+            rule: 0,
+            message: SLOW_MESSAGE.into(),
+            offset: Some(text.find(SLOW).unwrap()),
+        }]
+    );
+}
+
+#[test]
+fn compile_gives_no_warning_for_clean_rules() {
+    let warnings = warned(&[
+        rule("p0", "{01 02}"),
+        rule("p1", "\"needle\""),
+        source_rule("s2", "rule s2 { strings: $a = { 03 } condition: $a }"),
+    ]);
+
+    assert_eq!(warnings, []);
+}
+
+#[test]
+fn compile_gives_no_warning_for_no_rules() {
+    assert_eq!(warned(&[]), []);
+}
+
+#[test]
+fn compile_still_builds_the_blob_of_a_warned_rule() {
+    let compiled = match compile(&[rule("p0", SLOW)]) {
+        Ok(compiled) => compiled,
+        Err(errors) => panic!("expected a blob, got {errors:?}"),
+    };
+
+    assert_eq!(compiled.warnings.len(), 1);
+    let found = hits(&compiled.blob, &[0x00, 0x55, 0x01]);
+    assert_eq!(found["p0"], vec![0..3]);
+}
+
+#[test]
+fn compile_attributes_each_warning_to_the_rule_that_emitted_it() {
+    let slow_source = format!("rule s3 {{ strings: $a = {SLOW} condition: $a }}");
+
+    let warnings = warned(&[
+        rule("p0", "{01 02}"),
+        rule("p1", SLOW),
+        source_rule("s2", "rule s2 { strings: $a = { 03 } condition: $a }"),
+        source_rule("s3", &slow_source),
+        rule("p4", SLOW),
+    ]);
+
+    let located: Vec<_> = warnings.iter().map(|w| (w.rule, w.offset)).collect();
+    assert_eq!(
+        located,
+        [
+            (1, None),
+            (3, Some(slow_source.find(SLOW).unwrap())),
+            (4, None)
+        ]
+    );
+    assert!(warnings.iter().all(|w| w.message == SLOW_MESSAGE));
+}
+
+#[test]
+fn compile_does_not_repeat_the_warning_of_an_earlier_rule() {
+    let warnings = warned(&[
+        rule("p0", SLOW),
+        rule("p1", "{01 02}"),
+        rule("p2", "{03 04}"),
+    ]);
+
+    assert_eq!(warnings.iter().map(|w| w.rule).collect::<Vec<_>>(), [0]);
+}
+
+#[test]
+fn compile_forwards_every_warning_of_one_rule() {
+    let text = format!("rule r0 {{ strings: $a = {SLOW} $b = /a.*/ condition: $a and $b }}");
+
+    let warnings = warned(&[source_rule("r0", &text), rule("p1", SLOW)]);
+
+    let located: Vec<_> = warnings.iter().map(|w| w.rule).collect();
+    assert_eq!(located, [0, 0, 1]);
+    assert!(warnings.iter().all(|w| w.message == SLOW_MESSAGE));
+    assert_eq!(warnings[0].offset, Some(text.find(SLOW).unwrap()));
+    assert_eq!(warnings[2].offset, None);
+}
+
+#[test]
+fn compile_reports_only_the_errors_when_a_warned_rule_sits_beside_a_failing_one() {
+    let errors = failed(&[rule("p0", SLOW), rule("p1", "{4}"), rule("p2", SLOW)]);
+
+    assert_eq!(errors.iter().map(|e| e.rule).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        errors[0].message,
+        "syntax error: expecting BYTE or `(`, found `4`"
     );
 }
