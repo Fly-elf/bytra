@@ -115,12 +115,12 @@ fn read_variant(
 ) -> FileIndices {
     let signature = def
         .rules_file()
-        .map(|path| files.read(&rules_dir.join(&path.value)));
+        .map(|path| files.read_value(rules_dir, path.value.as_ref()));
     let content = def
         .content_file()
-        .map(|path| files.read(&data_dir.join(&path.value)));
+        .map(|path| files.read_value(data_dir, path.value.as_ref()));
     let expect = def
         .expect_file()
-        .map(|path| files.read(&data_dir.join(&path.value)));
+        .map(|path| files.read_value(data_dir, path.value.as_ref()));
     (signature, content, expect)
 }
