@@ -35,9 +35,10 @@ use crate::patch::PatchSet;
 /// On error nothing is written. The patch file format is described in the
 /// [crate documentation](crate).
 ///
-/// A patch whose `expect` is shorter than what it writes does not fail the build: `compile`
-/// prints a `cargo::warning=` line for it, at the `expect` value, see
-/// [Checking the bytes first](crate#checking-the-bytes-first).
+/// Two kinds of warning do not fail the build; `compile` prints each as a `cargo::warning=` line.
+/// A patch whose `expect` is shorter than what it writes is reported at the `expect` value, see
+/// [Checking the bytes first](crate#checking-the-bytes-first). A warning from the YARA-X compiler
+/// about a signature (such as `slow pattern`) is reported at that signature.
 ///
 /// Logs one `info` line per call, with the patch file and `OUT_DIR`; see [Logging](crate#logging)
 /// to see it and the `debug` detail.
