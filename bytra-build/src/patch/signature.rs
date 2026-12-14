@@ -191,7 +191,7 @@ impl Build<'_> {
                 })
                 .collect();
             match rules::compile(&rules) {
-                Ok(blob) => {
+                Ok(rules::Compiled { blob, .. }) => {
                     debug!("scope {index}: compiled rules, {} bytes", blob.len());
                     scope.rules = blob;
                 }

@@ -20,7 +20,7 @@ fn source_rule<'a>(ident: &'a str, text: &'a str) -> Rule<'a> {
 
 fn built(rules: &[Rule<'_>]) -> Vec<u8> {
     match compile(rules) {
-        Ok(blob) => blob,
+        Ok(compiled) => compiled.blob,
         Err(errors) => panic!("expected a blob, got {errors:?}"),
     }
 }
@@ -28,7 +28,10 @@ fn built(rules: &[Rule<'_>]) -> Vec<u8> {
 fn failed(rules: &[Rule<'_>]) -> Vec<RuleError> {
     match compile(rules) {
         Err(errors) => errors,
-        Ok(blob) => panic!("expected errors, got a blob of {} bytes", blob.len()),
+        Ok(compiled) => panic!(
+            "expected errors, got a blob of {} bytes",
+            compiled.blob.len()
+        ),
     }
 }
 

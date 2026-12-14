@@ -161,7 +161,13 @@ impl CutRule {
     }
 }
 
-pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Vec<u8>, Vec<RuleError>> {
+pub(crate) struct Compiled {
+    pub(crate) blob: Vec<u8>,
+    #[expect(dead_code, reason = "skeleton")]
+    pub(crate) warnings: Vec<RuleError>,
+}
+
+pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Compiled, Vec<RuleError>> {
     let mut compiler = Compiler::new();
     let mut errors = Vec::new();
     for (rule, Rule { ident, body }) in rules.iter().enumerate() {
@@ -192,8 +198,11 @@ pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Vec<u8>, Vec<RuleError>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(compiler
-        .build()
-        .serialize()
-        .expect("serializing freshly compiled rules cannot fail"))
+    Ok(Compiled {
+        blob: compiler
+            .build()
+            .serialize()
+            .expect("serializing freshly compiled rules cannot fail"),
+        warnings: Vec::new(),
+    })
 }
