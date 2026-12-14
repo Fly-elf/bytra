@@ -60,7 +60,7 @@ signature = \"00 [1-10] 01\"
 data = \"90\"
 
 [b]
-signature = \"90 90\"
+signature = \"90 91\"
 data = \"90\"
 
 [c]
@@ -168,4 +168,27 @@ data = \"90\"
         outcome.cargo_lines
     );
     assert!(Crate::entries(&krate.out_dir()).is_empty());
+}
+
+#[test]
+fn a_slow_signature_repeated_in_one_scope_warns_once_at_its_first_use() {
+    let config = "\
+[a]
+signature = \"00 [1-10] 01\"
+data = \"90\"
+
+[b]
+signature = \"00 [1-10] 01\"
+data = \"91\"
+";
+
+    let outcome = Crate::with_config(config).compile(CONFIG);
+
+    outcome.unwrap_ok();
+    assert_eq!(
+        warnings(&outcome.cargo_lines),
+        [format!("patches.toml:2:13: {SLOW_MESSAGE}")],
+        "{:?}",
+        outcome.cargo_lines
+    );
 }

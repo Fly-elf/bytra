@@ -20,7 +20,7 @@ pub const CONFIG: &str = "patches.toml";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// One patch, any slice, whole slice.
-pub const MINIMAL: &str = "[p]\nsignature = \"90 90\"\ndata = \"90\"\n";
+pub const MINIMAL: &str = "[p]\nsignature = \"90 91\"\ndata = \"90\"\n";
 
 /// The build script side of `compile`: runs only when a parent test spawns it.
 #[test]

@@ -3323,7 +3323,7 @@ fn load_does_not_warn_without_expect() {
 
 #[test]
 fn load_warns_for_a_signature_patch_too() {
-    let src = "[p]\nsignature = \"01\"\ndata = \"02 03 04\"\nexpect = \"01 01\"\n";
+    let src = "[p]\nsignature = \"01 02\"\ndata = \"02 03 04\"\nexpect = \"01 01\"\n";
 
     let (fx, set) = load_ok(src);
 
@@ -3416,12 +3416,12 @@ data = \"01 02 03\"
 expect = \"01 02\"
 
 [b]
-signature = \"05\"
+signature = \"05 06\"
 data = \"01 02\"
 expect = \"01 02\"
 
 [c]
-signature = \"06\"
+signature = \"07 08\"
 data = \"01 02 03 04\"
 expect = \"01 02\"
 ";
@@ -4056,7 +4056,7 @@ asm = \"ret\"
 }
 
 fn leaf(name: &str) -> String {
-    format!("[{name}]\nsignature = \"01\"\ndata = \"02\"\n")
+    format!("[{name}]\nsignature = \"01 02\"\ndata = \"02\"\n")
 }
 
 fn composite(name: &str, children: &[&str]) -> String {
@@ -6565,7 +6565,7 @@ fn load_places_a_missing_data_file_of_an_included_patch_in_its_file() {
 
 #[test]
 fn load_places_an_expect_warning_of_an_included_patch_in_its_file() {
-    let a = "[p]\nsignature = \"01\"\nexpect = \"01\"\ndata = \"01 02\"\n";
+    let a = "[p]\nsignature = \"01 02\"\nexpect = \"01\"\ndata = \"01 02\"\n";
     let (fx, set) = tree_ok(&include(&["a.toml"]), &[("a.toml", a)]);
 
     assert_eq!(set.warnings().len(), 1, "{:?}", set.warnings());

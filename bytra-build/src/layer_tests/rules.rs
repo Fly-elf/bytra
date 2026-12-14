@@ -43,6 +43,8 @@ fn warned(rules: &[Rule<'_>]) -> Vec<RuleError> {
 }
 
 const SLOW: &str = "{00 [1-10] 01}";
+const SLOW_B: &str = "{02 [1-10] 03}";
+const SLOW_C: &str = "{04 [1-10] 05}";
 const SLOW_MESSAGE: &str = "slow pattern: this pattern may slow down the scan";
 
 fn hits(blob: &[u8], data: &[u8]) -> BTreeMap<String, Vec<Range<usize>>> {
@@ -1161,7 +1163,7 @@ fn compile_gives_no_warning_for_clean_rules() {
     let warnings = warned(&[
         rule("p0", "{01 02}"),
         rule("p1", "\"needle\""),
-        source_rule("s2", "rule s2 { strings: $a = { 03 } condition: $a }"),
+        source_rule("s2", "rule s2 { strings: $a = { 03 04 05 } condition: $a }"),
     ]);
 
     assert_eq!(warnings, []);
@@ -1186,14 +1188,14 @@ fn compile_still_builds_the_blob_of_a_warned_rule() {
 
 #[test]
 fn compile_attributes_each_warning_to_the_rule_that_emitted_it() {
-    let slow_source = format!("rule s3 {{ strings: $a = {SLOW} condition: $a }}");
+    let slow_source = format!("rule s3 {{ strings: $a = {SLOW_B} condition: $a }}");
 
     let warnings = warned(&[
         rule("p0", "{01 02}"),
         rule("p1", SLOW),
-        source_rule("s2", "rule s2 { strings: $a = { 03 } condition: $a }"),
+        source_rule("s2", "rule s2 { strings: $a = { 03 04 05 } condition: $a }"),
         source_rule("s3", &slow_source),
-        rule("p4", SLOW),
+        rule("p4", SLOW_C),
     ]);
 
     let located: Vec<_> = warnings.iter().map(|w| (w.rule, w.offset)).collect();
@@ -1201,7 +1203,7 @@ fn compile_attributes_each_warning_to_the_rule_that_emitted_it() {
         located,
         [
             (1, None),
-            (3, Some(slow_source.find(SLOW).unwrap())),
+            (3, Some(slow_source.find(SLOW_B).unwrap())),
             (4, None)
         ]
     );
@@ -1220,10 +1222,17 @@ fn compile_does_not_repeat_the_warning_of_an_earlier_rule() {
 }
 
 #[test]
+fn compile_warns_once_for_a_pattern_repeated_within_the_call() {
+    let warnings = warned(&[rule("p0", SLOW), rule("p1", SLOW), rule("p2", SLOW_B)]);
+
+    assert_eq!(warnings.iter().map(|w| w.rule).collect::<Vec<_>>(), [0, 2]);
+}
+
+#[test]
 fn compile_forwards_every_warning_of_one_rule() {
     let text = format!("rule r0 {{ strings: $a = {SLOW} $b = /a.*/ condition: $a and $b }}");
 
-    let warnings = warned(&[source_rule("r0", &text), rule("p1", SLOW)]);
+    let warnings = warned(&[source_rule("r0", &text), rule("p1", SLOW_B)]);
 
     let located: Vec<_> = warnings.iter().map(|w| w.rule).collect();
     assert_eq!(located, [0, 0, 1]);
