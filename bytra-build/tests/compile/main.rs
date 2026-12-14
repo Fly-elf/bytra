@@ -11,3 +11,4 @@ mod harness;
 mod includes;
 mod rerun;
 mod variants;
+mod yara_warnings;

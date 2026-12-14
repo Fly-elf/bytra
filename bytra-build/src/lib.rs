@@ -642,7 +642,9 @@
 //! warning: app@0.1.0: patches.toml:10:10: `expect` is 2 bytes, shorter than the 4 bytes written
 //! ```
 //!
-//! [`compile`] prints each warning as `cargo::warning=…`: it does not fail the build.
+//! [`compile`] prints each warning as `cargo::warning=…`: it does not fail the build. The YARA-X
+//! compiler's warnings on a signature are printed the same way, at the signature, for example
+//! `slow pattern: this pattern may slow down the scan`.
 //!
 //! ### Applying twice
 //!
