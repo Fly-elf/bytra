@@ -161,9 +161,30 @@ impl CutRule {
     }
 }
 
-pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Vec<u8>, Vec<RuleError>> {
+pub(crate) struct Compiled {
+    pub(crate) blob: Vec<u8>,
+    pub(crate) warnings: Vec<RuleError>,
+}
+
+fn report(rule: usize, body: &Body<'_>, title: &str, label: Option<(String, usize)>) -> RuleError {
+    let (message, offset) = match label {
+        Some((text, start)) => (
+            format!("{title}: {text}"),
+            matches!(body, Body::Source(_)).then_some(start),
+        ),
+        None => (title.to_owned(), None),
+    };
+    RuleError {
+        rule,
+        message,
+        offset,
+    }
+}
+
+pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Compiled, Vec<RuleError>> {
     let mut compiler = Compiler::new();
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
     for (rule, Rule { ident, body }) in rules.iter().enumerate() {
         let source = match body {
             Body::Pattern(pattern) => Cow::Owned(format!(
@@ -172,28 +193,34 @@ pub(crate) fn compile(rules: &[Rule<'_>]) -> Result<Vec<u8>, Vec<RuleError>> {
             Body::Source(source) => Cow::Borrowed(*source),
         };
         compiler.new_namespace(ident);
+        let warned = compiler.warnings().len();
         if let Err(error) = compiler.add_source(&*source) {
             let label = error.labels().next();
-            let message = match &label {
-                Some(label) => format!("{}: {}", error.title(), label.text()),
-                None => error.title().to_owned(),
-            };
-            let offset = match body {
-                Body::Source(_) => label.map(|label| label.span().start()),
-                Body::Pattern(_) => None,
-            };
-            errors.push(RuleError {
+            errors.push(report(
                 rule,
-                message,
-                offset,
-            });
+                body,
+                error.title(),
+                label.map(|label| (label.text().to_owned(), label.span().start())),
+            ));
+        }
+        for warning in &compiler.warnings()[warned..] {
+            let label = warning.labels().next();
+            warnings.push(report(
+                rule,
+                body,
+                warning.title(),
+                label.map(|label| (label.text().to_owned(), label.span().start())),
+            ));
         }
     }
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(compiler
-        .build()
-        .serialize()
-        .expect("serializing freshly compiled rules cannot fail"))
+    Ok(Compiled {
+        blob: compiler
+            .build()
+            .serialize()
+            .expect("serializing freshly compiled rules cannot fail"),
+        warnings,
+    })
 }

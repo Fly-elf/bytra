@@ -30,7 +30,7 @@ pub(super) struct Build<'a> {
     pub(super) stubs: Vec<AsmStub>,
     // (patch, variant, location of its `expect` value)
     expects: Vec<(usize, usize, Location)>,
-    warnings: Vec<Diagnostic>,
+    pub(super) warnings: Vec<Diagnostic>,
 }
 
 impl<'a> Build<'a> {

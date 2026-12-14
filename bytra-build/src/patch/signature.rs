@@ -7,7 +7,7 @@ use super::place::{Places, locate};
 use crate::config::{Signature, Spanned};
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::Location;
-use crate::error::CutError;
+use crate::error::{CutError, RuleError};
 use crate::rules::{self, Body, CutRule, Rule, YarFile};
 use log::debug;
 
@@ -190,17 +190,24 @@ impl Build<'_> {
                     },
                 })
                 .collect();
+            let diagnostics = |errors: &[RuleError]| -> Vec<Diagnostic> {
+                errors
+                    .iter()
+                    .map(|error| {
+                        let source = &sources[error.rule];
+                        let location = source
+                            .location(self.tree.places(source.toml, self.files), error.offset);
+                        Diagnostic::at(location, error.to_string())
+                    })
+                    .collect()
+            };
             match rules::compile(&rules) {
-                Ok(blob) => {
+                Ok(rules::Compiled { blob, warnings }) => {
                     debug!("scope {index}: compiled rules, {} bytes", blob.len());
                     scope.rules = blob;
+                    self.warnings.extend(diagnostics(&warnings));
                 }
-                Err(errors) => self.failures.extend(errors.iter().map(|error| {
-                    let source = &sources[error.rule];
-                    let location =
-                        source.location(self.tree.places(source.toml, self.files), error.offset);
-                    Diagnostic::at(location, error.to_string())
-                })),
+                Err(errors) => self.failures.extend(diagnostics(&errors)),
             }
         }
     }

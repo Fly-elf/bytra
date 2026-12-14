@@ -289,7 +289,7 @@ fn a_short_expect_prints_a_cargo_warning_and_still_succeeds() {
 
 #[test]
 fn a_short_expect_in_a_signature_patch_warns_too() {
-    let config = "[p]\nsignature = \"90 90\"\ndata = \"01 02 03 04\"\nexpect = \"01 02\"\n";
+    let config = "[p]\nsignature = \"90 91\"\ndata = \"01 02 03 04\"\nexpect = \"01 02\"\n";
 
     let outcome = Crate::with_config(config).compile(CONFIG);
 
@@ -316,7 +316,7 @@ data = \"01 02\"
 expect = \"01 02\"
 
 [c]
-signature = \"AA\"
+signature = \"AA BB\"
 data = \"01 02 03 04\"
 expect = \"01 02\"
 ";
