@@ -32,6 +32,25 @@ impl Files {
         self.entries.len() - 1
     }
 
+    pub(super) fn read_value(&mut self, base: &Path, value: &Path) -> usize {
+        let Ok(rest) = value.strip_prefix("OUT_DIR") else {
+            return self.read(&base.join(value));
+        };
+        match std::env::var_os("OUT_DIR") {
+            Some(out_dir) => self.read(&Path::new(&out_dir).join(rest)),
+            None => {
+                self.entries.push(Entry {
+                    path: value.to_path_buf(),
+                    content: Err(format!(
+                        "cannot read `{}`: OUT_DIR is not set",
+                        value.display()
+                    )),
+                });
+                self.entries.len() - 1
+            }
+        }
+    }
+
     pub(super) fn path(&self, index: usize) -> &Path {
         &self.entries[index].path
     }
